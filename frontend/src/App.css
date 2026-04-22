@@ -807,6 +807,30 @@
   border-radius: var(--radius);
   box-shadow: var(--shadow-md);
   padding: 2rem;
+  font-family: 'Supermercado One', cursive;
+}
+
+.step-card h1,
+.step-card h2,
+.step-card h3,
+.step-card h4,
+.step-card p,
+.step-card label,
+.step-card button,
+.step-card input,
+.step-card select,
+.step-card textarea,
+.cabinet-inner h1,
+.cabinet-inner h2,
+.cabinet-inner h3,
+.cabinet-inner h4,
+.cabinet-inner p,
+.cabinet-inner label,
+.cabinet-inner button,
+.cabinet-inner input,
+.cabinet-inner select,
+.cabinet-inner textarea {
+  font-family: 'Supermercado One', cursive;
 }
 
 /* ─── Sage wardrobe frame (step 2 & 3) ───────────────────────────────── */
@@ -1280,112 +1304,157 @@ textarea.field-input:focus {
   font-size: .8rem;
 }
 
-/* ─── Stepper ────────────────────────────────────────────────────────── */
-.stepper {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0;
-  margin-bottom: 1.75rem;
-  overflow-x: auto;
-  padding: .25rem 0;
+/* ─── Stepper (card layout) ─────────────────────────────────────────── */
+@keyframes stepCardIn {
+  from { opacity: 0; transform: translateY(18px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 
-.stepper-step {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  flex-shrink: 0;
+.stepper-cards {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 28px;
+  margin: 0 auto 1.75rem;
+  padding: 28px 32px;
+  max-width: 1100px;
+  background: rgba(248, 250, 251, .92);
+  border-radius: 28px;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
-.stepper-circle {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  border: 2px solid var(--border);
-  background: white;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: .8rem;
-  font-weight: 700;
-  color: var(--text-2);
-  transition: background var(--transition), border-color var(--transition), color var(--transition);
-  flex-shrink: 0;
-}
-
-.stepper-step.active .stepper-circle {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: white;
-}
-
-.stepper-step.done .stepper-circle {
-  background: var(--success);
-  border-color: var(--success);
-  color: white;
-}
-
-.stepper-label {
-  font-size: .78rem;
-  font-weight: 500;
-  color: rgba(255, 255, 255, .7);
-  margin-top: .35rem;
-  text-align: center;
-  white-space: nowrap;
-  text-shadow: 0 1px 6px rgba(0, 0, 0, .35);
-}
-
-.stepper-step.active .stepper-label,
-.stepper-step.done .stepper-label { color: #ffffff; }
-
-.stepper-item {
+.step-card-item {
+  position: relative;
+  text-align: left;
+  background: #fff;
+  border: 1px solid rgba(0, 0, 0, .06);
+  border-left: 4px solid transparent;
+  border-radius: 24px;
+  padding: 28px 24px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .06);
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  cursor: default;
+  font-family: inherit;
+  transition: transform .3s ease, box-shadow .3s ease, border-color .3s ease, opacity .3s ease;
+  opacity: 0;
+  animation: stepCardIn .55s ease forwards;
+  animation-delay: var(--stagger-delay, 0s);
+}
+
+button.step-card-item { cursor: pointer; }
+
+.step-card-item.upcoming { opacity: .7; }
+.step-card-item.upcoming { animation-name: stepCardIn; }
+
+.step-card-item:hover {
+  transform: translateY(-8px);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .12);
+  border-left-color: var(--brand);
+}
+
+.step-card-item.active {
+  border: 2px solid var(--brand);
+  border-left: 4px solid var(--brand);
+  box-shadow:
+    0 0 0 4px rgba(63, 194, 177, .15),
+    0 12px 40px rgba(0, 0, 0, .1);
+}
+
+.step-card-item:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
+}
+
+/* Connector dashed line between cards (desktop) */
+.step-card-item:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -22px;
+  width: 16px;
+  height: 0;
+  border-top: 2px dashed rgba(63, 194, 177, .45);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+/* Step badge (number or check) */
+.step-badge {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  background: rgba(63, 194, 177, .15);
+  color: var(--brand-dark);
+  font-weight: 800;
+  font-size: .85rem;
+  letter-spacing: .5px;
+  display: inline-flex;
   align-items: center;
-  gap: 0;
+  justify-content: center;
 }
 
-.stepper-line {
-  flex: 1;
-  height: 2px;
-  background: var(--border);
-  min-width: 24px;
-  max-width: 60px;
-  margin: 0 4px;
-  margin-bottom: 20px;
-  transition: background var(--transition);
+.step-badge.active,
+.step-badge.done {
+  background: var(--brand);
+  color: #fff;
 }
 
-.stepper-line.done { background: var(--success); }
-.stepper-line.active { background: var(--brand); }
+.step-badge svg { width: 18px; height: 18px; }
 
-/* Clickable stepper circles / labels (completed steps) */
-button.stepper-circle {
-  font-family: inherit;
-  cursor: pointer;
-  padding: 0;
+/* Icon with soft teal bubble */
+.step-icon-wrap {
+  width: 56px;
+  height: 56px;
+  border-radius: 999px;
+  background: rgba(63, 194, 177, .1);
+  color: var(--brand-dark);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 6px;
 }
-button.stepper-circle.clickable:hover {
-  transform: scale(1.08);
-  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, .25);
+
+.step-icon-wrap svg { width: 28px; height: 28px; }
+
+.step-card-title {
+  margin: 6px 0 0;
+  font-size: 1.15rem;
+  font-weight: 400;
+  color: var(--navy);
+  font-family: 'Supermercado One', cursive;
+  letter-spacing: .3px;
 }
-button.stepper-circle:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 3px;
+
+.step-card-desc {
+  margin: 0;
+  font-size: .9rem;
+  font-weight: 400;
+  color: #6b7280;
+  font-family: 'Supermercado One', cursive;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
-button.stepper-label {
-  background: none;
-  border: none;
-  font-family: inherit;
-  cursor: pointer;
-  padding: 0;
+
+/* Tablet: 2x2 */
+@media (max-width: 880px) {
+  .stepper-cards {
+    grid-template-columns: repeat(2, 1fr);
+    padding: 20px;
+    gap: 20px;
+  }
+  .step-card-item::after { display: none; }
 }
-button.stepper-label.clickable:hover { text-decoration: underline; }
-button.stepper-label:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 3px;
-  border-radius: 4px;
+
+/* Mobile: single column */
+@media (max-width: 480px) {
+  .stepper-cards {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* ─── Tabs (Step 2) ──────────────────────────────────────────────────── */

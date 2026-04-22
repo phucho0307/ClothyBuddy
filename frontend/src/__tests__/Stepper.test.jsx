@@ -10,36 +10,43 @@ describe('Stepper', () => {
     STEPS.forEach(label => expect(screen.getByText(label)).toBeInTheDocument())
   })
 
-  it('shows step numbers for future steps', () => {
+  it('shows padded step numbers for future steps', () => {
     render(<Stepper steps={STEPS} current={0} />)
-    expect(screen.getByText('2')).toBeInTheDocument()
-    expect(screen.getByText('3')).toBeInTheDocument()
-    expect(screen.getByText('4')).toBeInTheDocument()
+    expect(screen.getByText('02')).toBeInTheDocument()
+    expect(screen.getByText('03')).toBeInTheDocument()
+    expect(screen.getByText('04')).toBeInTheDocument()
   })
 
   it('marks current step with aria-current="step"', () => {
     render(<Stepper steps={STEPS} current={1} />)
     const current = screen.getByRole('navigation').querySelector('[aria-current="step"]')
     expect(current).toBeInTheDocument()
-    expect(current).toHaveTextContent('2')
+    expect(current).toHaveTextContent('02')
   })
 
-  it('shows checkmark for completed steps', () => {
+  it('shows checkmark badge for completed steps', () => {
     render(<Stepper steps={STEPS} current={2} />)
-    // Steps 0 and 1 are done → show ✓
-    const checks = screen.getAllByText('✓')
-    expect(checks).toHaveLength(2)
+    const badges = screen
+      .getByRole('navigation')
+      .querySelectorAll('.step-badge.done')
+    expect(badges).toHaveLength(2)
+    badges.forEach(b => expect(b.querySelector('svg')).toBeInTheDocument())
   })
 
-  it('has no checkmarks on first step', () => {
+  it('has no done badges on first step', () => {
     render(<Stepper steps={STEPS} current={0} />)
-    expect(screen.queryByText('✓')).not.toBeInTheDocument()
+    const doneBadges = screen
+      .getByRole('navigation')
+      .querySelectorAll('.step-badge.done')
+    expect(doneBadges).toHaveLength(0)
   })
 
-  it('all steps show checkmark on last step', () => {
+  it('all prior steps show done badge on last step', () => {
     render(<Stepper steps={STEPS} current={STEPS.length - 1} />)
-    const checks = screen.getAllByText('✓')
-    expect(checks).toHaveLength(STEPS.length - 1)
+    const doneBadges = screen
+      .getByRole('navigation')
+      .querySelectorAll('.step-badge.done')
+    expect(doneBadges).toHaveLength(STEPS.length - 1)
   })
 
   it('has accessible nav landmark', () => {
