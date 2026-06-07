@@ -9,9 +9,11 @@ import AuthModal from './components/AuthModal.jsx'
 import { useAuth } from './hooks/useAuth.js'
 import { useWardrobe } from './hooks/useWardrobe.js'
 import { useProfiles } from './hooks/useProfiles.js'
+import { apiFetch, apiUrl } from './api.js'
 import './App.css'
 
 const STEPS = ['Your Photo', 'Your Closet', 'Style Settings', 'Outfits']
+const MAX_ANONYMOUS_GENERATIONS = 2
 
 const DEFAULT_CONSTRAINTS = {
   style: 'casual',
@@ -22,7 +24,7 @@ const DEFAULT_CONSTRAINTS = {
 }
 
 export default function App() {
-  const { user, login, signup, logout } = useAuth()
+  const { user, loading: authLoading, login, signup, logout } = useAuth()
   const wardrobe = useWardrobe(user?.username)
   const profiles = useProfiles(user?.username)
 
@@ -37,6 +39,9 @@ export default function App() {
   const [outfits, setOutfits] = useState([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
+  const [anonGenerationCount, setAnonGenerationCount] = useState(
+    () => parseInt(sessionStorage.getItem('anonGenCount') || '0', 10)
+  )
 
   const clothingItemsRef = useRef(clothingItems)
   clothingItemsRef.current = clothingItems
@@ -65,10 +70,9 @@ export default function App() {
           id: `wardrobe-${item.id}`,
           wardrobeId: item.id,
           name: item.name,
-          preview: item.objectUrl,
+          preview: item.image_url,
           usageCount: item.usageCount,
           category: item.category || 'clothes',
-          file: new File([item.blob], item.name, { type: item.mimeType || 'image/jpeg' }),
         }))
 
         const guestIds = new Set(guests.map(g => g.id))
@@ -91,21 +95,37 @@ export default function App() {
   const goBack = () => setStep(s => Math.max(s - 1, 0))
 
   const handleGenerate = async () => {
+    // Check if user can generate (authenticated or has free generations left).
+    if (!user && anonGenerationCount >= MAX_ANONYMOUS_GENERATIONS) {
+      setError('Sign up for unlimited generations!')
+      setAuthOpen(true)
+      return
+    }
+
     setLoading(true)
     setError(null)
 
     try {
       const form = new FormData()
       form.append('person_image', personImage.file)
-      clothingItems.forEach(item => form.append('clothing_images', item.file))
-      const categories = clothingItems.map(i => i.category || 'clothes').join(',')
+
+      // Guest uploads carry a `file`; saved wardrobe items are sent by id and
+      // resolved server-side from object storage.
+      const uploadedItems = clothingItems.filter(i => i.file)
+      const wardrobeIds = clothingItems.map(i => i.wardrobeId).filter(Boolean)
+
+      uploadedItems.forEach(item => form.append('clothing_images', item.file))
+      const categories = uploadedItems.map(i => i.category || 'clothes').join(',')
       if (categories) form.append('clothing_categories', categories)
+      if (wardrobeIds.length > 0) {
+        form.append('wardrobe_item_ids', wardrobeIds.join(','))
+      }
       if (catalogItems.length > 0) {
         form.append('catalog_item_ids', catalogItems.map(i => i.product_id).join(','))
       }
       Object.entries(constraints).forEach(([k, v]) => form.append(k, v))
 
-      const res = await fetch('/api/outfits/generate', { method: 'POST', body: form })
+      const res = await apiFetch(apiUrl('/api/outfits/generate'), { method: 'POST', body: form })
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
@@ -114,6 +134,13 @@ export default function App() {
 
       const data = await res.json()
       setOutfits(data.outfits || [])
+
+      // Track anonymous generation.
+      if (!user) {
+        const newCount = anonGenerationCount + 1
+        setAnonGenerationCount(newCount)
+        sessionStorage.setItem('anonGenCount', newCount.toString())
+      }
 
       // Bump usage count on wardrobe items that were sent to the generator.
       if (user) {

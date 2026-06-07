@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 export default function AuthModal({ mode: initialMode = 'login', onClose, onLogin, onSignup }) {
   const [mode, setMode] = useState(initialMode) // 'login' | 'signup'
+  const [email, setEmail] = useState('')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -17,12 +18,12 @@ export default function AuthModal({ mode: initialMode = 'login', onClose, onLogi
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
     try {
-      if (mode === 'signup') onSignup(username, password)
-      else onLogin(username, password)
+      if (mode === 'signup') await onSignup(email, username, password)
+      else await onLogin(username, password)
       onClose()
     } catch (err) {
       setError(err.message || 'Something went wrong')
@@ -52,10 +53,26 @@ export default function AuthModal({ mode: initialMode = 'login', onClose, onLogi
         </p>
 
         <form onSubmit={handleSubmit} className="auth-form">
+          {mode === 'signup' && (
+            <>
+              <label className="field-label" htmlFor="auth-email">Email</label>
+              <input
+                id="auth-email"
+                ref={firstFieldRef}
+                className="field-input auth-input"
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+              />
+            </>
+          )}
+
           <label className="field-label" htmlFor="auth-username">Username</label>
           <input
             id="auth-username"
-            ref={firstFieldRef}
+            ref={mode === 'login' ? firstFieldRef : null}
             className="field-input auth-input"
             type="text"
             autoComplete="username"

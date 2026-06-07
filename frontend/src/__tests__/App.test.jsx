@@ -6,8 +6,12 @@ import App from '../App'
 const BASE64_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
 function makeFetchSuccess() {
-  return vi.fn(() =>
-    Promise.resolve({
+  // URL-aware: /api/auth/me returns 401 (stay in guest flow); generate succeeds.
+  return vi.fn((url) => {
+    if (typeof url === 'string' && url.includes('/api/auth/me')) {
+      return Promise.resolve({ ok: false, status: 401, json: () => Promise.resolve({}) })
+    }
+    return Promise.resolve({
       ok: true,
       json: () =>
         Promise.resolve({
@@ -25,7 +29,7 @@ function makeFetchSuccess() {
           count: 3,
         }),
     })
-  )
+  })
 }
 
 function makeImageFile(name = 'photo.jpg') {
@@ -98,6 +102,8 @@ describe('App — generate flow', () => {
 
   beforeEach(() => {
     originalFetch = global.fetch
+    sessionStorage.clear()
+    localStorage.clear()
   })
 
   afterEach(() => {

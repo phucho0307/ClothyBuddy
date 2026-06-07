@@ -1,9 +1,6 @@
 import { useRef, useState } from 'react'
 import CatalogBrowser from './CatalogBrowser'
 
-const wardrobeItemToFile = (item) =>
-  new File([item.blob], item.name, { type: item.mimeType || 'image/jpeg' })
-
 const MAX_ITEMS = 15
 
 const CATEGORIES = [
@@ -79,10 +76,9 @@ export default function Step2Closet({
         id: `wardrobe-${item.id}`,
         wardrobeId: item.id,
         name: item.name,
-        preview: item.objectUrl,
+        preview: item.image_url,
         usageCount: item.usageCount,
         category: item.category || 'clothes',
-        file: wardrobeItemToFile(item),
       }))
       setClothingItems(prev => [...prev, ...prepared])
     } catch (err) {
@@ -134,10 +130,9 @@ export default function Step2Closet({
         id: `wardrobe-${wardrobeItem.id}`,
         wardrobeId: wardrobeItem.id,
         name: wardrobeItem.name,
-        preview: wardrobeItem.objectUrl,
+        preview: wardrobeItem.image_url,
         usageCount: wardrobeItem.usageCount,
         category: wardrobeItem.category || 'clothes',
-        file: wardrobeItemToFile(wardrobeItem),
       },
     ])
     setWarning('')
@@ -170,10 +165,9 @@ export default function Step2Closet({
       id: `wardrobe-${item.id}`,
       wardrobeId: item.id,
       name: item.name,
-      preview: item.objectUrl,
+      preview: item.image_url,
       usageCount: item.usageCount,
       category: item.category || 'clothes',
-      file: wardrobeItemToFile(item),
     }))
     setClothingItems(prev => [...prev, ...prepared])
 
@@ -413,7 +407,7 @@ export default function Step2Closet({
                                   : `${isSelected ? 'Remove from' : 'Add to'} outfit: ${item.name}`
                               }
                             >
-                              <img src={item.objectUrl} alt={item.name} title={item.name} />
+                              <img src={item.image_url} alt={item.name} title={item.name} />
                               {isLocked && (
                                 <span className="lock-overlay" aria-hidden="true">
                                   <span className="lock-icon">🔒</span>

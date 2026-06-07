@@ -63,6 +63,8 @@ def test_endpoint_passes_correct_image_count_to_service(client):
 
 
 def test_service_exception_propagates_as_500():
+    import uuid
+
     from fastapi.testclient import TestClient
     from main import app
 
@@ -71,6 +73,9 @@ def test_service_exception_propagates_as_500():
 
     # raise_server_exceptions=False makes the client return 500 instead of re-raising
     with TestClient(app, raise_server_exceptions=False) as c:
+        u = uuid.uuid4().hex[:10]
+        c.post("/api/auth/signup", json={"email": f"{u}@example.com", "username": u, "password": "password123"})
+        c.post("/api/auth/login", json={"username": u, "password": "password123"})
         with patch("routers.outfits.generate_outfit_visualizations", side_effect=boom):
             r = c.post(URL, files=VALID_FILES(), data=VALID_DATA)
 

@@ -1,11 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { apiFetch, apiUrl } from '../api.js'
 
-const DB_NAME = 'cbp-wardrobe'
-const DB_VERSION = 1
-const STORE = 'items'
-const USERNAME_INDEX = 'by_username'
-
-const LEGACY_PREFIX = 'cbp:wardrobe:'
 const CONFIG_PREFIX = 'cbp:wardrobe-config:'
 const DEFAULT_MAX_REUSES = 3
 
@@ -25,76 +20,8 @@ export async function dataUrlToFile(dataUrl, filename, fallbackType = 'image/jpe
   return new File([blob], filename, { type: blob.type || fallbackType })
 }
 
-// ── IndexedDB helpers ─────────────────────────────────────────────────
-function openDB() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION)
-    req.onupgradeneeded = () => {
-      const db = req.result
-      if (!db.objectStoreNames.contains(STORE)) {
-        const store = db.createObjectStore(STORE, { keyPath: 'id' })
-        store.createIndex(USERNAME_INDEX, 'username', { unique: false })
-      }
-    }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
-  })
-}
-
-function tx(db, mode) {
-  return db.transaction(STORE, mode).objectStore(STORE)
-}
-
-function promisify(request) {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
-}
-
-async function getAllForUser(username) {
-  const db = await openDB()
-  try {
-    const store = tx(db, 'readonly')
-    const rows = await promisify(store.index(USERNAME_INDEX).getAll(username))
-    rows.sort((a, b) => (a.uploadedAt || 0) - (b.uploadedAt || 0))
-    return rows.map(r => ({ ...r, category: normalizeCategory(r.category) }))
-  } finally {
-    db.close()
-  }
-}
-
-async function putRecord(record) {
-  const db = await openDB()
-  try {
-    await promisify(tx(db, 'readwrite').put(record))
-  } finally {
-    db.close()
-  }
-}
-
-async function putMany(records) {
-  if (!records.length) return
-  const db = await openDB()
-  try {
-    const store = tx(db, 'readwrite')
-    await Promise.all(records.map(r => promisify(store.put(r))))
-  } finally {
-    db.close()
-  }
-}
-
-async function deleteRecord(id) {
-  const db = await openDB()
-  try {
-    await promisify(tx(db, 'readwrite').delete(id))
-  } finally {
-    db.close()
-  }
-}
-
-// ── Image compression ─────────────────────────────────────────────────
-async function compressImage(file) {
+// ── Image compression (canvas → JPEG, max 1024px) ─────────────────────
+export async function compressImage(file) {
   try {
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
     try {
@@ -116,13 +43,13 @@ async function compressImage(file) {
         blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', JPEG_QUALITY))
       }
       if (!blob) throw new Error('Empty blob')
-      return { blob, mimeType: 'image/jpeg' }
+      return new File([blob], file.name || 'item.jpg', { type: 'image/jpeg' })
     } finally {
       bitmap.close?.()
     }
   } catch {
-    // Fallback: store original, unmodified.
-    return { blob: file, mimeType: file.type || 'image/jpeg' }
+    // Fallback: upload the original, unmodified.
+    return file
   }
 }
 
@@ -138,51 +65,16 @@ function readConfig(key) {
   }
 }
 
-function storageFailureMessage(err) {
-  const name = err?.name || ''
-  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED') {
-    return 'This browser ran out of space saving your wardrobe. Remove old items or use smaller images.'
-  }
-  return 'Could not save your wardrobe. Check that storage is not blocked or full for this site.'
-}
-
-// ── One-time migration from the old localStorage+base64 format ────────
-async function migrateLegacy(username) {
-  const key = `${LEGACY_PREFIX}${username}`
-  let raw
-  try {
-    raw = localStorage.getItem(key)
-  } catch {
-    return
-  }
-  if (!raw) return
-
-  try {
-    const legacy = JSON.parse(raw)
-    if (!Array.isArray(legacy) || !legacy.length) {
-      localStorage.removeItem(key)
-      return
-    }
-    const records = await Promise.all(
-      legacy.map(async (item) => {
-        const res = await fetch(item.dataUrl)
-        const blob = await res.blob()
-        return {
-          id: item.id,
-          username,
-          name: item.name,
-          blob,
-          mimeType: item.mimeType || blob.type || 'image/jpeg',
-          uploadedAt: item.uploadedAt || Date.now(),
-          usageCount: item.usageCount || 0,
-          category: DEFAULT_CATEGORY,
-        }
-      })
-    )
-    await putMany(records)
-    localStorage.removeItem(key)
-  } catch {
-    // Leave legacy key in place; next load will retry.
+// Map a server item to the shape the UI expects (camelCase usageCount,
+// absolute image_url for <img src>).
+function mapItem(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    category: normalizeCategory(row.category),
+    usageCount: row.usage_count || 0,
+    image_url: apiUrl(row.image_url),
+    createdAt: row.created_at,
   }
 }
 
@@ -196,38 +88,12 @@ export function useWardrobe(username) {
   )
   const [storageError, setStorageError] = useState(null)
 
-  const urlCacheRef = useRef(new Map())
   const currentUserRef = useRef(null)
-
-  const attachUrl = useCallback((record) => {
-    const cache = urlCacheRef.current
-    let url = cache.get(record.id)
-    if (!url) {
-      url = URL.createObjectURL(record.blob)
-      cache.set(record.id, url)
-    }
-    return { ...record, objectUrl: url }
-  }, [])
-
-  const revokeAll = useCallback(() => {
-    for (const url of urlCacheRef.current.values()) URL.revokeObjectURL(url)
-    urlCacheRef.current.clear()
-  }, [])
-
-  const revokeOne = useCallback((id) => {
-    const cache = urlCacheRef.current
-    const url = cache.get(id)
-    if (url) {
-      URL.revokeObjectURL(url)
-      cache.delete(id)
-    }
-  }, [])
 
   useEffect(() => {
     currentUserRef.current = username
 
     if (!username) {
-      revokeAll()
       setItems([])
       setMaxReusesState(DEFAULT_MAX_REUSES)
       setStorageError(null)
@@ -240,23 +106,21 @@ export function useWardrobe(username) {
     let cancelled = false
     ;(async () => {
       try {
-        await migrateLegacy(username)
-        const rows = await getAllForUser(username)
+        const res = await apiFetch(apiUrl('/api/wardrobe'))
+        if (!res.ok) throw new Error('Could not load your wardrobe.')
+        const rows = await res.json()
         if (cancelled || currentUserRef.current !== username) return
-        revokeAll()
-        setItems(rows.map(attachUrl))
+        setItems(rows.map(mapItem))
       } catch (e) {
         if (cancelled) return
-        setStorageError(storageFailureMessage(e))
+        setStorageError(e.message || 'Could not load your wardrobe.')
       }
     })()
 
     return () => {
       cancelled = true
     }
-  }, [username, attachUrl, revokeAll])
-
-  useEffect(() => () => revokeAll(), [revokeAll])
+  }, [username])
 
   const addFiles = useCallback(
     async (files, category = DEFAULT_CATEGORY) => {
@@ -264,46 +128,45 @@ export function useWardrobe(username) {
       const cat = normalizeCategory(category)
       try {
         const compressed = await Promise.all(
-          Array.from(files).map(async (file) => {
-            const { blob, mimeType } = await compressImage(file)
-            return {
-              id: `${file.name}-${file.lastModified}-${Math.random().toString(36).slice(2, 8)}`,
-              username,
-              name: file.name,
-              blob,
-              mimeType,
-              uploadedAt: Date.now(),
-              usageCount: 0,
-              category: cat,
-            }
-          })
+          Array.from(files).map(compressImage)
         )
-        await putMany(compressed)
-        const withUrls = compressed.map(attachUrl)
-        setItems(prev => [...prev, ...withUrls])
+        const form = new FormData()
+        compressed.forEach(f => form.append('files', f))
+        form.append('categories', compressed.map(() => cat).join(','))
+
+        const res = await apiFetch(apiUrl('/api/wardrobe'), {
+          method: 'POST',
+          body: form,
+        })
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}))
+          throw new Error(err.detail || 'Could not save to your wardrobe.')
+        }
+        const saved = (await res.json()).map(mapItem)
+        setItems(prev => [...prev, ...saved])
         setStorageError(null)
-        return withUrls
+        return saved
       } catch (e) {
-        const msg = storageFailureMessage(e)
+        const msg = e.message || 'Could not save to your wardrobe.'
         setStorageError(msg)
         throw new Error(msg)
       }
     },
-    [username, attachUrl]
+    [username]
   )
 
   const removeItem = useCallback(
     async (id) => {
       if (!username) return
       try {
-        await deleteRecord(id)
-        revokeOne(id)
+        const res = await apiFetch(apiUrl(`/api/wardrobe/${id}`), { method: 'DELETE' })
+        if (!res.ok && res.status !== 204) throw new Error('Could not delete item.')
         setItems(prev => prev.filter(i => i.id !== id))
       } catch (e) {
-        setStorageError(storageFailureMessage(e))
+        setStorageError(e.message || 'Could not delete item.')
       }
     },
-    [username, revokeOne]
+    [username]
   )
 
   const recordUsage = useCallback(
@@ -311,18 +174,19 @@ export function useWardrobe(username) {
       if (!ids?.length || !username) return
       const idSet = new Set(ids)
       try {
-        const rows = await getAllForUser(username)
-        const updates = rows
-          .filter(r => idSet.has(r.id))
-          .map(r => ({ ...r, usageCount: (r.usageCount || 0) + 1 }))
-        await putMany(updates)
+        const res = await apiFetch(apiUrl('/api/wardrobe/usage'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids }),
+        })
+        if (!res.ok) throw new Error('Could not update usage.')
         setItems(prev =>
           prev.map(i =>
             idSet.has(i.id) ? { ...i, usageCount: (i.usageCount || 0) + 1 } : i
           )
         )
       } catch (e) {
-        setStorageError(storageFailureMessage(e))
+        setStorageError(e.message || 'Could not update usage.')
       }
     },
     [username]
@@ -331,12 +195,11 @@ export function useWardrobe(username) {
   const resetUsage = useCallback(async () => {
     if (!username) return
     try {
-      const rows = await getAllForUser(username)
-      const updates = rows.map(r => ({ ...r, usageCount: 0 }))
-      await putMany(updates)
+      const res = await apiFetch(apiUrl('/api/wardrobe/reset-usage'), { method: 'POST' })
+      if (!res.ok) throw new Error('Could not reset usage.')
       setItems(prev => prev.map(i => ({ ...i, usageCount: 0 })))
     } catch (e) {
-      setStorageError(storageFailureMessage(e))
+      setStorageError(e.message || 'Could not reset usage.')
     }
   }, [username])
 
@@ -346,9 +209,8 @@ export function useWardrobe(username) {
       if (configKey) {
         try {
           localStorage.setItem(configKey, JSON.stringify({ maxReuses: value }))
-        } catch (e) {
-          setStorageError(storageFailureMessage(e))
-          return
+        } catch {
+          // Non-fatal: config is a convenience, ignore storage failures.
         }
       }
       setMaxReusesState(value)

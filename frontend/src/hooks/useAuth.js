@@ -1,51 +1,103 @@
 import { useCallback, useEffect, useState } from 'react'
+import { apiUrl } from '../api.js'
 
-// NOTE: client-side-only demo auth. Stores plain credentials in localStorage —
-// suitable for local single-user experimentation, not for anything public.
+// Real backend auth (Phase 2). Tokens stored in httpOnly cookies automatically.
 
-const AUTH_KEY = 'cbp:auth'
-const USERS_KEY = 'cbp:users'
-
-function readJSON(key, fallback) {
-  try {
-    const raw = localStorage.getItem(key)
-    return raw ? JSON.parse(raw) : fallback
-  } catch {
-    return fallback
+// FastAPI returns `detail` as a string (our HTTPExceptions) or an array of
+// validation errors (422). Turn either into a readable message.
+function extractError(payload, fallback) {
+  const d = payload?.detail
+  if (typeof d === 'string') return d
+  if (Array.isArray(d)) {
+    const msg = d.map(e => e?.msg).filter(Boolean).join('; ')
+    if (msg) return msg
   }
+  return fallback
 }
 
 export function useAuth() {
-  const [user, setUser] = useState(() => readJSON(AUTH_KEY, null))
+  const [user, setUser] = useState(null)
+  const [loading, setLoading] = useState(true)
 
+  // On mount, try to restore session via GET /auth/me (if refresh token cookie exists).
   useEffect(() => {
-    if (user) localStorage.setItem(AUTH_KEY, JSON.stringify(user))
-    else localStorage.removeItem(AUTH_KEY)
-  }, [user])
-
-  const signup = useCallback((rawUsername, password) => {
-    const username = (rawUsername || '').trim()
-    if (!username || !password) throw new Error('Username and password are required')
-    if (username.length < 2) throw new Error('Username is too short')
-    if (password.length < 4) throw new Error('Password must be at least 4 characters')
-
-    const users = readJSON(USERS_KEY, {})
-    if (users[username]) throw new Error('That username is already taken')
-    users[username] = { username, password }
-    localStorage.setItem(USERS_KEY, JSON.stringify(users))
-    setUser({ username })
-  }, [])
-
-  const login = useCallback((rawUsername, password) => {
-    const username = (rawUsername || '').trim()
-    const users = readJSON(USERS_KEY, {})
-    if (!users[username] || users[username].password !== password) {
-      throw new Error('Invalid username or password')
+    const restoreSession = async () => {
+      try {
+        const res = await fetch(apiUrl('/api/auth/me'), {
+          credentials: 'include',
+        })
+        if (res.ok) {
+          const userData = await res.json()
+          setUser(userData)
+        }
+      } catch {
+        // No session or error; stay logged out.
+      } finally {
+        setLoading(false)
+      }
     }
-    setUser({ username })
+
+    restoreSession()
   }, [])
 
-  const logout = useCallback(() => setUser(null), [])
+  const signup = useCallback(async (email, username, password) => {
+    setLoading(true)
+    try {
+      const res = await fetch(apiUrl('/api/auth/signup'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, username, password }),
+      })
 
-  return { user, signup, login, logout }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(extractError(err, 'Signup failed'))
+      }
+
+      const userData = await res.json()
+      setUser(userData)
+      return userData
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  const login = useCallback(async (username, password) => {
+    setLoading(true)
+    try {
+      const res = await fetch(apiUrl('/api/auth/login'), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      })
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(extractError(err, 'Login failed'))
+      }
+
+      const userData = await res.json()
+      setUser(userData)
+      return userData
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  const logout = useCallback(async () => {
+    setLoading(true)
+    try {
+      await fetch(apiUrl('/api/auth/logout'), {
+        method: 'POST',
+        credentials: 'include',
+      })
+    } finally {
+      setUser(null)
+      setLoading(false)
+    }
+  }, [])
+
+  return { user, loading, signup, login, logout }
 }

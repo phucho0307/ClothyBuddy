@@ -43,8 +43,8 @@ export default function Step1Person({ personImage, setPersonImage, user, profile
     if (personImage && personImage.preview?.startsWith('blob:')) {
       URL.revokeObjectURL(personImage.preview)
     }
-    const file = await dataUrlToFile(profile.dataUrl, profile.name, profile.mimeType)
-    setPersonImage({ file, preview: profile.dataUrl })
+    const file = await dataUrlToFile(profile.image_url, profile.label, 'image/jpeg')
+    setPersonImage({ file, preview: profile.image_url })
     setActiveProfileId(profile.id)
   }
 
@@ -85,7 +85,7 @@ export default function Step1Person({ personImage, setPersonImage, user, profile
                     aria-pressed={isActive}
                     aria-label={`Use profile: ${profile.label}`}
                   >
-                    <img src={profile.dataUrl} alt={profile.label} />
+                    <img src={profile.image_url} alt={profile.label} />
                   </button>
                   <span className="profile-label">{profile.label}</span>
                   {isActive && <span className="profile-check" aria-hidden="true">✓</span>}
@@ -158,7 +158,7 @@ export default function Step1Person({ personImage, setPersonImage, user, profile
       <div className="banner banner-info" role="note">
         <span aria-hidden="true">🔒</span>
         {isLoggedIn
-          ? 'Your profile photos are stored privately in this browser only — never uploaded to our servers except during generation.'
+          ? 'Your profile photos are saved to your account so they\'re here next time you log in.'
           : 'Your photo is never stored — it\'s processed in-memory only and discarded after your outfits are generated.'}
       </div>
 
