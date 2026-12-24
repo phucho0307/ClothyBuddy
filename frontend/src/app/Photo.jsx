@@ -1,13 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { toBlob } from './images.js'
 
 // Shows an image kept in IndexedDB, and frees its object URL afterwards.
 export default function Photo({ image, alt, className }) {
-  const [url, setUrl] = useState(null)
+  const ref = useRef(null)
   useEffect(() => {
-    const next = URL.createObjectURL(toBlob(image))
-    setUrl(next)
-    return () => URL.revokeObjectURL(next)
+    const url = URL.createObjectURL(toBlob(image))
+    ref.current.src = url
+    return () => URL.revokeObjectURL(url)
   }, [image])
-  return url && <img src={url} alt={alt} className={className} />
+  return <img ref={ref} alt={alt} className={className} loading="lazy" decoding="async" />
 }

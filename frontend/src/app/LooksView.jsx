@@ -1,16 +1,33 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import * as store from './store.js'
 import { shrink, toStored } from './images.js'
-import Outfit from './Outfit.jsx'
+import { MAX_PIECES, pictureOf, useDrawing } from './looks.js'
+import { Grid, sorted, useKinds } from './Clothes.jsx'
+import Outfit, { Frame } from './Outfit.jsx'
 import Photo from './Photo.jsx'
+import Sheet from './Sheet.jsx'
 
 const FILTERS = [['all', 'All'], ['made', 'Generated'], ['mine', 'Mine']]
 
-export default function LooksView({ looks, garments, reload }) {
+export default function LooksView({ looks, garments, person, reload, tell }) {
   const [making, setMaking] = useState(false)
   const [filter, setFilter] = useState('all')
-  const shown = looks.filter(l => filter === 'all' || (filter === 'mine') === !!l.mine)
+  const [openId, setOpenId] = useState(null)
+  const [work, draw] = useDrawing(person, garments)
   const both = looks.some(l => l.mine) && looks.some(l => !l.mine)
+  const shown = looks.filter(l => !both || filter === 'all' || (filter === 'mine') === !!l.mine)
+  const open = looks.find(l => l.id === openId)
+
+  const change = async (id, patch) => {
+    await store.change('looks', id, l => ({ ...l, ...patch }))
+    reload('looks')
+  }
+  const remove = async (look) => {
+    setOpenId(null)
+    await store.remove('looks', look.id)
+    reload('looks')
+    tell('Removed', async () => { await store.put('looks', look); reload('looks') })
+  }
 
   return (
     <div>
@@ -28,29 +45,50 @@ export default function LooksView({ looks, garments, reload }) {
       )}
 
       {looks.length === 0 && <p className="empty">Nothing saved yet.</p>}
-      <div className="looks">
-        {shown.map(look => (
-          <Outfit key={look.id} look={look} garments={garments}>
-            <button onClick={async () => { await store.remove('looks', look.id); reload() }}>Remove</button>
+      <Gallery looks={shown} garments={garments} onPick={l => setOpenId(l.id)} />
+
+      {open && (
+        <Sheet title={open.name} onClose={() => setOpenId(null)}>
+          <Outfit look={{ ...open, ...work[open.id] }} garments={garments} onChange={patch => change(open.id, patch)}>
+            {!pictureOf(open) && (
+              <button disabled={work[open.id]?.drawing} onClick={() => draw(open, open.style || open.name, patch => change(open.id, patch))}>Draw</button>
+            )}
+            <button className="danger" onClick={() => remove(open)}>Remove</button>
           </Outfit>
-        ))}
-      </div>
+        </Sheet>
+      )}
 
       {making && <Maker garments={garments} onClose={() => setMaking(false)}
-                        onSaved={() => { setMaking(false); setFilter('all'); reload() }} />}
+                        onSaved={() => { setMaking(false); setFilter('all'); reload('looks') }} />}
     </div>
+  )
+}
+
+export function Gallery({ looks, garments, onPick }) {
+  return (
+    <ul className="gallery">
+      {looks.map(look => (
+        <li key={look.id}>
+          <button type="button" aria-label={look.name} onClick={() => onPick(look)}>
+            <Frame look={{ ...look, name: '' }} garments={garments} />
+            <b>{look.name}</b>
+            <small>{look.mine ? 'Mine' : look.style}</small>
+          </button>
+        </li>
+      ))}
+    </ul>
   )
 }
 
 // Builds a look from the user's own clothes, with an optional photo of them wearing it.
 function Maker({ garments, onClose, onSaved }) {
-  const ref = useRef(null)
   const [picked, setPicked] = useState([])
   const [photo, setPhoto] = useState(null)
   const [error, setError] = useState('')
-  useEffect(() => { ref.current.showModal() }, [])
+  const [shown, kinds] = useKinds(sorted(garments.filter(g => !g.away)))
+  const full = picked.length === MAX_PIECES
 
-  const toggle = (id) => setPicked(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id])
+  const toggle = ({ id }) => setPicked(p => p.includes(id) ? p.filter(x => x !== id) : full ? p : [...p, id])
 
   const pickPhoto = async (e) => {
     const [file] = e.target.files
@@ -63,15 +101,17 @@ function Maker({ garments, onClose, onSaved }) {
   const submit = async (e) => {
     e.preventDefault()
     const name = new FormData(e.target).get('name').trim() || 'My look'
-    await store.put('looks', {
-      id: store.newId(), added: Date.now(), mine: true, name, item_ids: picked,
-      why: '', missing: '', ...(photo && { image: photo }),
-    })
-    onSaved()
+    try {
+      await store.put('looks', {
+        id: store.newId(), added: Date.now(), mine: true, name, item_ids: picked,
+        why: '', missing: '', ...(photo && { image: photo }),
+      })
+      onSaved()
+    } catch (err) { setError(err.message) }
   }
 
   return (
-    <dialog ref={ref} className="maker" onClose={onClose} aria-label="New look">
+    <Sheet title="New look" className="maker" onClose={onClose}>
       <form onSubmit={submit}>
         <div className="maker-top">
           <label className={`file slot ${photo ? 'filled' : ''}`}>
@@ -85,27 +125,16 @@ function Maker({ garments, onClose, onSaved }) {
           </label>
           <label className="field">Name<input name="name" placeholder="My look" maxLength={40} autoComplete="off" /></label>
         </div>
-        {error && <p role="alert" className="error">{error}</p>}
+        {kinds}
+        <Grid items={shown} chosen={new Set(picked)} onPick={toggle} />
 
-        {garments.length > 0 && (
-          <ul className="picks" aria-label="Pieces">
-            {garments.map(g => (
-              <li key={g.id}>
-                <button type="button" aria-pressed={picked.includes(g.id)} onClick={() => toggle(g.id)}>
-                  <Photo image={g.image} alt={g.type ? `${g.colour} ${g.type}` : 'Item'} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        <div className="actions">
+        <div className="actions foot">
+          {error && <p role="alert" className="error">{error}</p>}
           <button className="primary" disabled={!photo && picked.length === 0}>
-            Save{picked.length > 0 && ` · ${picked.length}`}
+            Save{picked.length > 0 && ` · ${picked.length}${full ? ' max' : ''}`}
           </button>
-          <button type="button" onClick={() => ref.current.close()}>Cancel</button>
         </div>
       </form>
-    </dialog>
+    </Sheet>
   )
 }

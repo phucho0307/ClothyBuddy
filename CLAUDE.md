@@ -38,7 +38,8 @@ npm test
 - `backend/agent/schemas.py`: typed contracts. `store.py`: SQLite for briefs, aliases, rule feedback, daily spend and content-free traces.
 - `backend/routers/agent.py`: HTTP layer. `/brief` and `/answer` stream newline-delimited JSON; the rest are plain JSON.
 - `backend/evals/`: live evals (`python -m evals.run gate|compose|styles|e2e`); they spend real API calls. `e2e` goes from a typed text to finished outfits.
-- `frontend/src/app/store.js`: IndexedDB and backup. `client.js`: API calls. `StyleView`, `WardrobeView`, `PlanView`, `LooksView`: the four tabs. The week plan lives in IndexedDB `kv` under `plan`.
+- `frontend/src/app/store.js`: IndexedDB and backup. `client.js`: API calls. `StyleView`, `WardrobeView`, `PlanView`, `LooksView`: the four tabs. The week plan lives in IndexedDB `kv` under `plan`, the last six results under `run:<time>`. The address holds the tab and the open result (`#wardrobe`, `#style/run:<time>`).
+- `frontend/src/app/looks.js`: a look's picture and reason count only for the clothes it was `made` with, so both hide after a swap. `Outfit`, `Clothes`, `Sheet`, `Controls`: parts the tabs share. Hover styles go in the `(hover: hover)` block of `app.css`: on a phone they stick after a tap.
 
 Rules to keep:
 - **Wardrobe, photos and saved looks stay on the device.** The server never stores them; `agent.db` holds only public style briefs and a daily spend total.

@@ -1,5 +1,6 @@
 """Agent API. No accounts and no user storage: each request carries what it needs."""
 
+import asyncio
 import base64
 import json
 import logging
@@ -56,6 +57,17 @@ def _stream(events):
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
 
+async def _until_left(request: Request, work):
+    """The result of the work, which ends early when the person presses Stop: it must not go on using up calls."""
+    task = asyncio.ensure_future(work)
+    while not task.done():
+        await asyncio.wait({task}, timeout=0.3)
+        if not task.done() and await request.is_disconnected():
+            task.cancel()
+            raise HTTPException(499, "Stopped.")   # nobody is there to read it
+    return task.result()
+
+
 @router.post("/brief")
 @limiter.limit("20/hour;60/day")
 async def brief(request: Request, body: BriefRequest):
@@ -72,7 +84,7 @@ async def answer(request: Request, body: AnswerRequest):
 @limiter.limit("30/hour;120/day")
 async def outfits(request: Request, body: ComposeRequest):
     try:
-        return await dress_graph.dress(body)
+        return await _until_left(request, dress_graph.dress(body))
     except AgentError as exc:
         raise HTTPException(exc.status, exc.message)
 
@@ -82,7 +94,7 @@ async def outfits(request: Request, body: ComposeRequest):
 async def plan_week(request: Request, body: PlanRequest):
     """A week of events -> one outfit each. Words only; nothing is kept."""
     try:
-        return await plan.plan_week(body)
+        return await _until_left(request, plan.plan_week(body))
     except AgentError as exc:
         raise HTTPException(exc.status, exc.message)
 

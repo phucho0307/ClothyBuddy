@@ -1,24 +1,22 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import * as store from './store.js'
 import { tagGarment } from './client.js'
-import { shrink, toBlob, toStored } from './images.js'
+import { download, shrink, toBlob, toStored } from './images.js'
 import { Pieces } from './Banner.jsx'
+import { CATEGORIES, Grid, nameOf, sorted, useKinds } from './Clothes.jsx'
+import { FileButton } from './Controls.jsx'
 import Photo from './Photo.jsx'
 import Lightbox from './Lightbox.jsx'
-
-const CATEGORIES = [
-  ['top', 'Tops'], ['bottom', 'Bottoms'], ['onepiece', 'Dresses and one-pieces'],
-  ['outerwear', 'Outerwear'], ['shoes', 'Shoes'], ['accessory', 'Accessories'],
-]
+import Sheet from './Sheet.jsx'
 
 const BUSY_WAIT = 20000   // ms; the free AI models count requests per minute
 
 async function label(garment) {
   const { is_clothing: _, ...tags } = await tagGarment(await shrink(toBlob(garment.image), 512))
-  await store.put('garments', { ...garment, ...tags })
+  await store.change('garments', garment.id, g => ({ ...g, ...tags }))
 }
 
-export default function WardrobeView({ garments, person, wear, reload, goToStyle }) {
+export default function WardrobeView({ garments, person, wear, reload, tell, goToStyle }) {
   const [progress, setProgress] = useState(null)   // { done, total }
   const [error, setError] = useState('')
   const [editing, setEditing] = useState(null)
@@ -41,7 +39,7 @@ export default function WardrobeView({ garments, person, wear, reload, goToStyle
           if (problem?.status === 503) busy.push({ item, problem })
           else setProgress(p => ({ ...p, done: p.done + 1 }))
           if (problem && problem.status !== 503) problems.add(problem.message)
-          await reload()
+          await reload('garments')
         }
       }
       await Promise.all(Array.from({ length: workers }, worker))
@@ -60,38 +58,48 @@ export default function WardrobeView({ garments, person, wear, reload, goToStyle
     setError([...problems].join(' '))
   }
 
+  // Every photo is saved right away, one after another, while they are being read. So a page closed
+  // early or a failed label loses nothing.
   const add = (files) => {
-    const saved = new Map()   // so a photo that is read twice is still added once
-    return process(files, async (file) => {
-      if (!saved.has(file)) {
-        const garment = { id: store.newId(), added: Date.now(), image: await toStored(await shrink(file, 1024)) }
-        await store.put('garments', garment)   // saved first, so a failed label loses nothing
-        saved.set(file, garment)
-      }
-      await label(saved.get(file))
-    })
+    showAll()   // a photo not read yet is of no kind
+    let last
+    const saved = new Map(files.map(file => {
+      const garment = Promise.resolve(last).then(async () => {
+        const row = { id: store.newId(), added: Date.now(), image: await toStored(await shrink(file, 1024)) }
+        await store.put('garments', row)
+        await reload('garments')
+        return row
+      })
+      last = garment.catch(() => {})
+      return [file, garment]
+    }))
+    return process(files, async (file) => label(await saved.get(file)))
   }
 
-  const guard = async (work) => {
+  const attempt = async (work) => {
     setError('')
     try { await work() } catch (e) { setError(e.message) }
-    await reload()
   }
+  const guard = async (work, ...parts) => { await attempt(work); await reload(...parts) }
 
   const setPerson = (file) => guard(async () => {
     await store.put('kv', { id: 'person', image: await toStored(await shrink(file, 1024)) })
-  })
+  }, 'person')
 
-  const backup = () => guard(async () => {
-    const url = URL.createObjectURL(await store.exportBackup())
-    Object.assign(document.createElement('a'), { href: url, download: 'clothy-buddy-backup.json' }).click()
-    setTimeout(() => URL.revokeObjectURL(url), 10000)
-  })
+  const removePerson = () => guard(async () => {
+    await store.remove('kv', 'person')
+    tell('Photo removed', () => guard(() => store.put('kv', person), 'person'))
+  }, 'person')
 
-  const labelled = CATEGORIES.flatMap(([id]) => garments.filter(g => g.category === id))
-  const unlabelled = progress ? [] : garments.filter(g => !g.category)
+  const save = (rows) => guard(() => Promise.all(rows.map(g => store.put('garments', g))), 'garments')
+  const remove = (rows) => guard(async () => {
+    await Promise.all(rows.map(g => store.remove('garments', g.id)))
+    tell(rows.length > 1 ? `${rows.length} deleted` : 'Deleted', () => save(rows))
+  }, 'garments')
+
   const available = garments.filter(g => !g.away).length   // set-aside clothes count as not there
-  const items = [...unlabelled, ...labelled].sort((a, b) => !!a.away - !!b.away)   // set-aside last
+  const unread = progress ? [] : garments.filter(g => !g.category)
+  const [shown, kinds, showAll] = useKinds(sorted(garments))
 
   const stopSelecting = () => { setChosen(null); setDeleting(false) }
   const pick = (g) => setChosen(c => {
@@ -99,16 +107,15 @@ export default function WardrobeView({ garments, person, wear, reload, goToStyle
     if (!next.delete(g.id)) next.add(g.id)
     return next
   })
-  const everything = chosen?.size === items.length
-  const selected = () => garments.filter(g => chosen.has(g.id))
-  const setAway = (away) => guard(async () => {
-    await Promise.all(selected().map(g => store.put('garments', { ...g, away })))
-    stopSelecting()
+  const selected = garments.filter(g => chosen?.has(g.id))
+  const everything = shown.every(g => chosen?.has(g.id))
+  // Only what is on screen: what was chosen among another kind stays as it is.
+  const pickAll = () => setChosen(c => {
+    const next = new Set(c)
+    shown.forEach(g => everything ? next.delete(g.id) : next.add(g.id))
+    return next
   })
-  const removeChosen = () => guard(async () => {
-    await Promise.all(selected().map(g => store.remove('garments', g.id)))
-    stopSelecting()
-  })
+  const setAway = (away) => { stopSelecting(); save(selected.map(g => ({ ...g, away }))) }
 
   return (
     <div>
@@ -122,12 +129,15 @@ export default function WardrobeView({ garments, person, wear, reload, goToStyle
           )}
           {!chosen && (
             <FileButton className="primary" accept="image/*" multiple disabled={!!progress} onFiles={add}>
-              {progress ? `${progress.done} of ${progress.total}` : 'Add clothes'}
+              {progress ? `${progress.done} of ${progress.total}` : <span>Add<span className="wide-only"> clothes</span></span>}
             </FileButton>
           )}
         </div>
       </div>
       {error && <p role="alert" className="error">{error}</p>}
+      {unread.length > 0 && (
+        <button className="retry" onClick={() => process(unread, label)}>Read {unread.length} again</button>
+      )}
 
       {available === 0 && !progress && (
         <div className="empty">
@@ -136,30 +146,26 @@ export default function WardrobeView({ garments, person, wear, reload, goToStyle
         </div>
       )}
 
-      <Grid items={items} chosen={chosen} onPick={chosen ? pick : setEditing} />
+      {kinds}
+      <Grid items={shown} chosen={chosen} reading={!!progress} onPick={chosen ? pick : setEditing} />
 
       {chosen && (
         <div className="selectbar" role="toolbar" aria-label="Selected clothes">
-          <p><b>{chosen.size}</b> selected</p>
-          <button onClick={() => setChosen(everything ? new Set() : new Set(items.map(g => g.id)))}>
-            {everything ? 'None' : 'All'}
-          </button>
           {deleting ? (
             <>
-              <button className="danger" onClick={removeChosen}>Delete {chosen.size} for good</button>
+              <button className="danger" onClick={() => { stopSelecting(); remove(selected) }}>Delete {selected.length}</button>
               <button onClick={() => setDeleting(false)}>Keep</button>
             </>
           ) : (
             <>
-              {selected().some(g => !g.away) && <button onClick={() => setAway(true)}>Set aside</button>}
-              {selected().some(g => g.away) && <button onClick={() => setAway(false)}>Bring back</button>}
-              <button className="danger" disabled={!chosen.size} onClick={() => setDeleting(true)}>Delete</button>
+              <p><b>{selected.length}</b> selected</p>
+              <button onClick={pickAll}>{everything ? 'None' : 'All'}</button>
+              {selected.some(g => !g.away) && <button onClick={() => setAway(true)}>Set aside</button>}
+              {selected.some(g => g.away) && <button onClick={() => setAway(false)}>Bring back</button>}
+              <button className="danger" disabled={!selected.length} onClick={() => setDeleting(true)}>Delete</button>
             </>
           )}
         </div>
-      )}
-      {unlabelled.length > 0 && (
-        <button className="retry" onClick={() => process(unlabelled, label)}>Read {unlabelled.length} again</button>
       )}
 
       {available > 0 && !progress && !chosen && (
@@ -185,7 +191,7 @@ export default function WardrobeView({ garments, person, wear, reload, goToStyle
           {person && (
             <div className="actions">
               <FileButton accept="image/*" onFiles={([f]) => setPerson(f)}>Change</FileButton>
-              <button onClick={() => guard(() => store.remove('kv', 'person'))}>Remove</button>
+              <button onClick={removePerson}>Remove</button>
             </div>
           )}
         </div>
@@ -193,21 +199,23 @@ export default function WardrobeView({ garments, person, wear, reload, goToStyle
         <div className="filters wear" role="group" aria-label="I wear">
           {store.WEARS.map(([id, label]) => (
             <button key={id} aria-pressed={wear === id}
-                    onClick={() => guard(() => store.put('kv', { id: 'wear', value: id }))}>{label}</button>
+                    onClick={() => guard(() => store.put('kv', { id: 'wear', value: id }), 'wear')}>{label}</button>
           ))}
         </div>
 
         <p className="promise">Your wardrobe is private and safe</p>
         <div className="actions">
-          <button onClick={backup}>Back up</button>
-          <FileButton accept="application/json,.json"
-                      onFiles={([f]) => guard(async () => store.importBackup(await f.text()))}>Restore</FileButton>
+          <button onClick={() => attempt(async () => download(await store.exportBackup(), 'clothy-buddy-backup.json'))}>Back up</button>
+          <FileButton accept="application/json,.json" onFiles={([f]) => guard(async () => {
+            await store.importBackup(await f.text())
+            tell('Restored')
+          })}>Restore</FileButton>
           {erasing ? (
             <>
-              <button className="danger" onClick={() => { setErasing(false); guard(store.eraseAll) }}>Erase for good</button>
+              <button className="danger" disabled={!!progress} onClick={() => { setErasing(false); guard(store.eraseAll) }}>Erase for good</button>
               <button onClick={() => setErasing(false)}>Keep</button>
             </>
-          ) : <button onClick={() => setErasing(true)}>Erase all</button>}
+          ) : <button disabled={!!progress} onClick={() => setErasing(true)}>Erase all</button>}
         </div>
       </section>
 
@@ -215,78 +223,45 @@ export default function WardrobeView({ garments, person, wear, reload, goToStyle
 
       {editing && (
         <Editor garment={editing} onClose={() => setEditing(null)}
-                onSave={g => { setEditing(null); guard(() => store.put('garments', g)) }}
-                onDelete={() => { setEditing(null); guard(() => store.remove('garments', editing.id)) }} />
+                onSave={g => { setEditing(null); save([g]) }} onDelete={() => { setEditing(null); remove([editing]) }} />
       )}
     </div>
   )
 }
 
-function FileButton({ children, className = '', disabled, onFiles, ...input }) {
-  const pick = (e) => {
-    const files = [...e.target.files]
-    e.target.value = ''   // so the same file can be picked again
-    if (files.length) onFiles(files)
-  }
-  return (
-    <label className={`file ${className} ${disabled ? 'busy' : ''}`}>
-      {children}
-      <input type="file" disabled={disabled} onChange={pick} {...input} />
-    </label>
-  )
-}
-
-function Grid({ items, chosen, onPick }) {
-  return (
-    <ul className={chosen ? 'grid selecting' : 'grid'}>
-      {items.map(g => (
-        <li key={g.id} className={g.away ? 'away' : undefined}>
-          <button onClick={() => onPick(g)} aria-pressed={chosen ? chosen.has(g.id) : undefined}>
-            <Photo image={g.image} alt={g.type ? `${g.colour} ${g.type}${g.away ? ', set aside' : ''}` : 'Not read yet'} />
-            {!g.category && <span aria-hidden="true">?</span>}
-            {g.away && (
-              <svg className="off" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z" /><circle cx="12" cy="12" r="2.5" /><path d="M4 20L20 4" />
-              </svg>
-            )}
-          </button>
-        </li>
-      ))}
-    </ul>
-  )
-}
-
 function Editor({ garment, onClose, onSave, onDelete }) {
-  const ref = useRef(null)
-  useEffect(() => { ref.current.showModal() }, [])
-  const submit = (e) => {
-    e.preventDefault()
-    onSave({ ...garment, ...Object.fromEntries(new FormData(e.target)) })
-  }
+  const form = useRef(null)
+  const typed = () => Object.fromEntries(new FormData(form.current))
+  // What was typed is kept too, unless it isn't complete yet.
+  const setAway = () => onSave({ ...garment, ...(form.current.checkValidity() && typed()), away: !garment.away })
   return (
-    <dialog ref={ref} className="sheet" onClose={onClose} aria-label="Edit item">
-      <Photo image={garment.image} alt="" className="sheet-photo" />
-      <form onSubmit={submit}>
-        <label className="field">Kind
-          <select name="category" defaultValue={garment.category || 'top'}>
-            {CATEGORIES.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
-          </select>
-        </label>
-        <label className="field">Item<input spellCheck name="type" defaultValue={garment.type} required maxLength={80} /></label>
-        <label className="field">Colour<input spellCheck name="colour" defaultValue={garment.colour} required maxLength={60} /></label>
-        <label className="field">Fabric<input spellCheck name="fabric" defaultValue={garment.fabric} maxLength={60} /></label>
-        <label className="field">Detail<input spellCheck name="detail" defaultValue={garment.detail} maxLength={120} /></label>
-        <label className="field">Warmth
-          <select name="warmth" defaultValue={garment.warmth || 'medium'}>
-            <option value="light">Light</option><option value="medium">Medium</option><option value="warm">Warm</option>
-          </select>
-        </label>
-        <div className="actions">
+    <Sheet title={nameOf(garment)} className="editor" onClose={onClose}>
+      <form ref={form} onSubmit={e => { e.preventDefault(); onSave({ ...garment, ...typed() }) }}>
+        <Photo image={garment.image} alt="" />
+        <div className="fields">
+          <label className="field">Kind
+            <select name="category" defaultValue={garment.category || 'top'}>
+              {CATEGORIES.map(([id, title]) => <option key={id} value={id}>{title}</option>)}
+            </select>
+          </label>
+          <label className="field">Item<input spellCheck name="type" defaultValue={garment.type} required maxLength={80} /></label>
+        </div>
+        <div className="fields rest">
+          <label className="field">Colour<input spellCheck name="colour" defaultValue={garment.colour} required maxLength={60} /></label>
+          <label className="field">Fabric<input spellCheck name="fabric" defaultValue={garment.fabric} maxLength={60} /></label>
+          <label className="field">Detail<input spellCheck name="detail" defaultValue={garment.detail} maxLength={120} /></label>
+          <label className="field">Warmth
+            <select name="warmth" defaultValue={garment.warmth || 'medium'}>
+              <option value="light">Light</option><option value="medium">Medium</option><option value="warm">Warm</option>
+            </select>
+          </label>
+        </div>
+        <div className="actions foot">
           <button className="primary">Save</button>
-          <button type="button" onClick={onClose}>Cancel</button>
+          <button type="button" onClick={setAway}>{garment.away ? 'Bring back' : 'Set aside'}</button>
           <button type="button" className="danger" onClick={onDelete}>Delete</button>
         </div>
       </form>
-    </dialog>
+    </Sheet>
   )
 }

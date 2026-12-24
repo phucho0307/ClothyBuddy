@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as store from './store.js'
 import { WEARS } from './store.js'
 import Banner from './Banner.jsx'
@@ -15,29 +15,83 @@ const ICONS = {
   plan: <path d="M4 6h16v14H4zM4 10h16M8 3v5M16 3v5" />,
   looks: <path d="M7 3h10v18l-5-4-5 4z" />,
 }
-const newestFirst = (a, b) => b.added - a.added
+const NOTICE_MS = 7000
+
+const newestFirst = async (name) => (await store.all(name)).sort((a, b) => b.added - a.added)
+const READ = {
+  garments: () => newestFirst('garments'), looks: () => newestFirst('looks'),
+  person: () => store.get('kv', 'person'), plan: () => store.get('kv', 'plan'),
+  agreed: async () => !!await store.get('kv', 'agreed'), wear: async () => (await store.get('kv', 'wear'))?.value,
+}
+
+// What was read again is new to React even when nothing changed. Keeping the old picture objects
+// stops one small save from loading every photo on screen again.
+const samePicture = (a, b) => a && b && a.at === b.at && a.buf.byteLength === b.buf.byteLength
+const settle = (old, now) => !Array.isArray(now) ? now : now.map(row => {
+  const image = old?.find(o => o.id === row.id)?.image
+  return samePicture(image, row.image) ? { ...row, image } : row
+})
+
+// The address holds the tab and the open result, so Back, reload and links work as on any site.
+const address = () => {
+  const [tab, id = ''] = location.hash.slice(1).split('/')
+  return TABS.some(([t]) => t === tab) ? { tab, opened: { id } } : { tab: 'style', opened: { id: '' } }
+}
 
 export default function App() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
-  const [tab, setTab] = useState('style')
+  const [{ tab, opened }, setPlace] = useState(address)
+  const [notice, setNotice] = useState(null)   // { text, undo }
+  const here = useRef(tab)
+  here.current = tab
 
-  const reload = useCallback(async () => {
+  // Reads everything, or only the parts that changed.
+  const reload = useCallback(async (...parts) => {
+    const names = parts.length ? parts : Object.keys(READ)
     try {
-      const [garments, looks, person, agreed, plan, wear] = await Promise.all([
-        store.all('garments'), store.all('looks'), store.get('kv', 'person'), store.get('kv', 'agreed'),
-        store.get('kv', 'plan'), store.get('kv', 'wear'),
-      ])
-      setData({
-        garments: garments.sort(newestFirst), looks: looks.sort(newestFirst), person, agreed: !!agreed, plan,
-        wear: wear?.value,
-      })
+      const values = await Promise.all(names.map(n => READ[n]()))
+      setData(old => ({ ...old, ...Object.fromEntries(names.map((n, i) => [n, settle(old?.[n], values[i])])) }))
     } catch {
       setError('Can’t save here. Turn off private browsing and reload.')
     }
   }, [])
 
   useEffect(() => { reload() }, [reload])
+
+  useEffect(() => {
+    const follow = () => {
+      // An open window would come along and block the page it no longer belongs to.
+      document.querySelectorAll('dialog[open]').forEach(d => d.close())
+      setPlace(was => {
+        const now = address()
+        return now.tab === 'style' ? now : { ...now, opened: was.opened }
+      })
+    }
+    addEventListener('popstate', follow)
+    return () => removeEventListener('popstate', follow)
+  }, [])
+
+  const visit = (tab, opened, replace) => {
+    const hash = `#${tab}${tab === 'style' && opened.id ? `/${opened.id}` : ''}`
+    if (hash !== location.hash) history[replace ? 'replaceState' : 'pushState'](null, '', hash)
+    setPlace({ tab, opened })
+  }
+  // Pressing Style while on it, or the name of the app, goes back to its first screen.
+  const go = (next) => {
+    visit(next, next === 'style' && tab === 'style' ? { id: '', home: true } : opened)
+    window.scrollTo(0, 0)
+  }
+  // A search that ends while another tab is open waits there.
+  const open = (id, replace) =>
+    here.current === 'style' ? visit('style', { id }, replace) : setPlace(p => ({ ...p, opened: { id } }))
+
+  const tell = useCallback((text, undo) => setNotice({ text, undo }), [])
+  useEffect(() => {
+    if (!notice) return
+    const timer = setTimeout(() => setNotice(null), NOTICE_MS)
+    return () => clearTimeout(timer)
+  }, [notice])
 
   const agree = async (wear) => {
     await store.put('kv', { id: 'wear', value: wear })
@@ -52,31 +106,35 @@ export default function App() {
   // First launch, or an older install that never said what it wears.
   if (!data.agreed || !data.wear) return <Welcome agreed={data.agreed} onDone={agree} />
 
+  const shared = { ...data, reload, tell, goToWardrobe: () => go('wardrobe') }
   // Every view stays mounted so research and labelling survive a tab switch.
   return (
     <>
       <header className="bar">
-        <button className="mark" onClick={() => { setTab('style'); window.scrollTo(0, 0) }}>
+        <button className="mark" onClick={() => go('style')}>
           <i aria-hidden="true" />Clothy Buddy
         </button>
         <nav aria-label="Main">
           {TABS.map(([id, label]) => (
-            <button key={id} aria-current={tab === id ? 'page' : undefined}
-                    onClick={() => { setTab(id); window.scrollTo(0, 0) }}>
+            <button key={id} aria-current={tab === id ? 'page' : undefined} onClick={() => go(id)}>
               <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS[id]}</svg>
               {label}
             </button>
           ))}
         </nav>
       </header>
-      <main hidden={tab !== 'style'}>
-        <StyleView {...data} reload={reload} goToWardrobe={() => { setTab('wardrobe'); window.scrollTo(0, 0) }} />
-      </main>
-      <main hidden={tab !== 'wardrobe'}><WardrobeView {...data} reload={reload} goToStyle={() => { setTab('style'); window.scrollTo(0, 0) }} /></main>
-      <main hidden={tab !== 'plan'}>
-        <PlanView {...data} reload={reload} goToWardrobe={() => { setTab('wardrobe'); window.scrollTo(0, 0) }} />
-      </main>
-      <main hidden={tab !== 'looks'}><LooksView {...data} reload={reload} /></main>
+      <main hidden={tab !== 'style'}><StyleView {...shared} opened={opened} onOpen={open} /></main>
+      <main hidden={tab !== 'wardrobe'}><WardrobeView {...shared} goToStyle={() => go('style')} /></main>
+      <main hidden={tab !== 'plan'}><PlanView {...shared} /></main>
+      <main hidden={tab !== 'looks'}><LooksView {...shared} /></main>
+      <div role="status">
+        {notice && (
+          <div className="notice">
+            {notice.text}
+            {notice.undo && <button onClick={() => { setNotice(null); notice.undo() }}>Undo</button>}
+          </div>
+        )}
+      </div>
     </>
   )
 }

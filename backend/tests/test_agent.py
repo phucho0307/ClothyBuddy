@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from google.genai import errors
 from PIL import Image
@@ -20,7 +21,7 @@ from agent.schemas import (ComposeRequest, DraftBrief, GarmentTags, GateVerdict,
                            PlanSet, Wishes)
 from config import settings
 from main import app
-from routers.agent import limiter
+from routers.agent import _until_left, limiter
 from tests.conftest import make_image_bytes
 
 PAGES = [
@@ -1562,3 +1563,25 @@ def test_only_fashion_dense_chunks_are_embedded():
     page += "\n\n## Story\n\nOur founder grew up by the sea and loved long walks."
     chunks = knowledge.best_chunks(page)
     assert len(chunks) == knowledge.EMBED_PER_PAGE and not any("founder" in c for c in chunks)
+
+
+def test_pressing_stop_ends_the_work():
+    ended = []
+
+    async def work():
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            ended.append(True)
+            raise
+
+    async def gone():
+        return True
+
+    async def go():
+        with pytest.raises(HTTPException):
+            await _until_left(SimpleNamespace(is_disconnected=gone), work())
+        await asyncio.sleep(0)   # lets the cancelled work end
+
+    asyncio.run(go())
+    assert ended == [True]

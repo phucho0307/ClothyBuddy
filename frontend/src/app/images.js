@@ -18,5 +18,19 @@ export async function shrink(source, maxSide) {
   return blob
 }
 
-export const toStored = async (blob) => ({ buf: await blob.arrayBuffer(), mime: blob.type })
+// `at` tells a new picture from the one it replaces.
+export const toStored = async (blob) => ({ buf: await blob.arrayBuffer(), mime: blob.type, at: Date.now() })
 export const toBlob = ({ buf, mime }) => new Blob([buf], { type: mime })
+
+export function download(blob, name) {
+  const url = URL.createObjectURL(blob)
+  Object.assign(document.createElement('a'), { href: url, download: name }).click()
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
+}
+
+// The share sheet on a phone, a download anywhere else.
+export async function share(blob, name) {
+  const file = new File([blob], `${name}.${blob.type.split('/')[1]}`, { type: blob.type })
+  if (!matchMedia('(pointer: coarse)').matches || !navigator.canShare?.({ files: [file] })) return download(file, file.name)
+  await navigator.share({ files: [file] }).catch(() => {})   // closing the share sheet is not an error
+}

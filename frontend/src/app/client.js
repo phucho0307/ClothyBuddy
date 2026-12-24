@@ -6,7 +6,8 @@ async function send(path, options) {
   let res
   try {
     res = await fetch(BASE + path, options)
-  } catch {
+  } catch (e) {
+    if (e.name === 'AbortError') throw e   // the user pressed Stop
     throw new Error('Can’t reach the server. Check your connection.')
   }
   if (res.ok) return res
@@ -18,8 +19,12 @@ async function send(path, options) {
   throw Object.assign(new Error(typeof detail === 'string' ? detail : 'Something broke. Try again.'), { status: res.status })
 }
 
-const json = (body) => ({
+// The connection broke after the answer had begun.
+const dropped = (e) => { throw e.name === 'AbortError' ? e : new Error('The connection dropped. Try again.') }
+
+const json = (body, signal) => ({
   method: 'POST',
+  signal,
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify(body),
 })
@@ -27,7 +32,7 @@ const json = (body) => ({
 export async function tagGarment(blob) {
   const form = new FormData()
   form.append('image', blob, 'garment.jpg')
-  return (await send('/tag', { method: 'POST', body: form })).json()
+  return (await send('/tag', { method: 'POST', body: form })).json().catch(dropped)
 }
 
 // Reads newline-delimited JSON; calls onStep for progress.
@@ -37,7 +42,7 @@ async function readStream(res, onStep) {
   const decoder = new TextDecoder()
   let buffer = ''
   for (;;) {
-    const { done, value } = await reader.read()
+    const { done, value } = await reader.read().catch(dropped)
     buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
     const lines = buffer.split('\n')
     buffer = lines.pop()
@@ -52,13 +57,13 @@ async function readStream(res, onStep) {
   }
 }
 
-export async function researchStyle(style, wear, onStep) {
-  return readStream(await send('/brief', json({ style, wear })), onStep)
+export async function researchStyle(style, wear, onStep, signal) {
+  return readStream(await send('/brief', json({ style, wear }, signal)), onStep)
 }
 
 // `style` is what was first typed, so the server can start over if the question expired.
-export async function answerQuestion(thread, style, answer, wear, onStep) {
-  return readStream(await send('/answer', json({ thread, style, answer, wear })), onStep)
+export async function answerQuestion(thread, style, answer, wear, onStep, signal) {
+  return readStream(await send('/answer', json({ thread, style, answer, wear }, signal)), onStep)
 }
 
 // Which rules of a brief were kept or removed. Never blocks or fails the UI.
@@ -66,20 +71,29 @@ export function sendFeedback(style, kept, removed) {
   send('/feedback', json({ style, kept, removed })).catch(() => {})
 }
 
+const MOST = 200   // clothes the server reads at once
+// Of a bigger wardrobe, the newest of every kind in turn, so that no kind is left out.
+const share = (garments) => {
+  if (garments.length <= MOST) return garments
+  const nth = {}
+  return garments.map(g => [nth[g.category] = (nth[g.category] || 0) + 1, g])
+    .sort(([a], [b]) => a - b).slice(0, MOST).map(([, g]) => g)
+}
+
 // What the server sees of a wardrobe: words only, never photos.
-const words = (garments) => garments.map(({ id, category, type, colour, fabric, detail, warmth }) =>
+const words = (garments) => share(garments).map(({ id, category, type, colour, fabric, detail, warmth }) =>
   ({ id, category, type, colour, fabric, detail, warmth }))
 
 // `said` is the request as typed: the brief alone would lose wishes like "no jeans".
-export async function composeOutfits(brief, garments, context, wear, said) {
-  const res = await send('/outfits', json({ brief, garments: words(garments), context, wear, said }))
-  return (await res.json()).outfits
+export async function composeOutfits(brief, garments, context, wear, said, signal) {
+  const res = await send('/outfits', json({ brief, garments: words(garments), context, wear, said }, signal))
+  return (await res.json().catch(dropped)).outfits
 }
 
 // One outfit per event; `keep` holds looks to plan around instead of replacing.
-export async function planWeek(events, garments, keep = [], vibe = '', wear = 'both') {
-  const res = await send('/plan', json({ events, garments: words(garments), keep, vibe, wear }))
-  return (await res.json()).looks
+export async function planWeek(events, garments, keep, vibe, wear, signal) {
+  const res = await send('/plan', json({ events, garments: words(garments), keep, vibe, wear }, signal))
+  return (await res.json().catch(dropped)).looks
 }
 
 const ORDER = ['onepiece', 'top', 'bottom', 'outerwear', 'shoes', 'accessory']
@@ -89,6 +103,7 @@ const label = (g) => [g.colour, g.fabric, g.type].filter(Boolean).join(' ') + (g
 export async function drawLook(person, garments, itemIds, style) {
   const pieces = itemIds.map(id => garments.find(g => g.id === id)).filter(Boolean)
     .sort((a, b) => ORDER.indexOf(a.category) - ORDER.indexOf(b.category))
+  if (!pieces.length) throw new Error('Add a piece first.')   // its clothes were deleted, or it is only a photo
   return renderLook(person && toBlob(person.image), pieces.map(g => toBlob(g.image)), pieces.map(label), style)
 }
 
@@ -96,8 +111,8 @@ export async function renderLook(personBlob, garmentBlobs, names, style) {
   const form = new FormData()
   if (personBlob) form.append('person', personBlob, 'me.jpg')   // without one, a model wears it
   form.append('style', style)
-  form.append('names', names.join('; '))
+  form.append('names', names.join('; ').slice(0, 1200))
   garmentBlobs.forEach(b => form.append('garments', b, 'garment.jpg'))
-  const { image, mime } = await (await send('/render', { method: 'POST', body: form })).json()
+  const { image, mime } = await (await send('/render', { method: 'POST', body: form })).json().catch(dropped)
   return new Blob([Uint8Array.from(atob(image), c => c.charCodeAt(0))], { type: mime })
 }

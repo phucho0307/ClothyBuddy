@@ -12,6 +12,7 @@ Prices and terms below were checked on 21 December 2026.
 | Labels ("black wool coat") | Device only | As plain words, each time outfits are built |
 | Body photo | Device only | Each time outfits are drawn, with the clothes in them |
 | Saved looks | Device only | Never |
+| Last six results | Device only | Never |
 | Style briefs | Our server | They come from public web pages and are shared by all users |
 
 "Stored locally" is not the same as "never sent". Labelling and try-on send photos to Google's AI. The first screen says only "Your wardrobe is private and safe", so the privacy policy must cover this before launch.

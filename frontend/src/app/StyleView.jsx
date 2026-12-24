@@ -1,113 +1,163 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as store from './store.js'
-import { answerQuestion, composeOutfits, drawLook, researchStyle, sendFeedback } from './client.js'
-import { toStored } from './images.js'
+import { answerQuestion, composeOutfits, researchStyle, sendFeedback } from './client.js'
+import { shrink, toStored } from './images.js'
+import { pictureOf, useDrawing } from './looks.js'
 import Banner from './Banner.jsx'
-import Outfit from './Outfit.jsx'
+import Outfit, { Frame } from './Outfit.jsx'
+import { FileButton, Grow, Working } from './Controls.jsx'
 
 const EXAMPLES = ['Goth', 'Y2K', 'Old money']
 
-export default function StyleView({ garments, person, wear, reload, goToWardrobe }) {
-  const [style, setStyle] = useState('')
-  const [step, setStep] = useState('')
-  const [brief, setBrief] = useState(null)
+export default function StyleView({ garments, looks, person, wear, opened, onOpen, reload, tell, goToWardrobe }) {
+  const [typed, setTyped] = useState('')
+  const [run, setRun] = useState(null)   // the result on screen: { id, typed, said, context, brief, skipped, outfits }
+  const [recent, setRecent] = useState([])
   const [question, setQuestion] = useState(null)   // { question, options, thread, typed }
   const [reply, setReply] = useState('')
-  const [said, setSaid] = useState('')   // the request in the user's own words, answer included
-  const [skipped, setSkipped] = useState(new Set())
   const [context, setContext] = useState('')
-  const [outfits, setOutfits] = useState([])
-  const [busy, setBusy] = useState('')   // '', 'research' or 'compose'
+  const [busy, setBusy] = useState('')   // '', 'research' or the id of the result being dressed
+  const [step, setStep] = useState('')
   const [error, setError] = useState('')
   const [nudged, setNudged] = useState(0)   // bumps to replay the glow
+  const stop = useRef(null)
+  const [work, draw] = useDrawing(person, garments)
 
   const available = garments.filter(g => !g.away)   // set-aside clothes count as not there
   const ready = available.filter(g => g.category)
+  const now = useRef()
+  now.current = ready   // a search can end long after it began, with clothes added since
+  const shown = busy === 'research' || question ? null : run
+  const home = !run && !question && busy !== 'research'
+
+  const show = (row) => {
+    setRun(row)
+    setQuestion(null)
+    setError('')
+    if (busy !== 'research') setTyped(row?.typed || '')
+    setContext(row?.context || '')
+  }
+
+  useEffect(() => () => stop.current?.abort(), [])   // after Erase all, nothing more is stored
+
+  // The address says which result is open: after a reload, Back, or a press on a recent one.
+  useEffect(() => {
+    if (opened.home) {
+      if (busy !== 'research') show(null)
+    } else if (!opened.id) {
+      if (run) show(null)
+    } else if (opened.id !== run?.id) {
+      store.get('kv', opened.id).then(row => row ? show(row) : onOpen('', true), () => {})
+    }
+  }, [opened])
+
+  useEffect(() => {
+    if (home) store.runs().then(rows => setRecent(rows.filter(r => r.outfits.length)), () => {})
+  }, [home, busy, garments])
 
   const attempt = async (what, work) => {
+    document.activeElement?.blur()   // puts a phone's keyboard away
+    stop.current = new AbortController()
     setBusy(what)
     setError('')
-    try { await work() } catch (e) { setError(e.message) } finally { setBusy('') }
+    try {
+      await work(stop.current.signal)
+    } catch (e) {
+      if (e.name !== 'AbortError') setError(e.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  const guard = async (work) => {
+    setError('')
+    try { await work() } catch (e) { setError(e.message) }
   }
 
   // With nothing in the wardrobe there is nothing to dress, so point there instead.
-  const research = (text) => available.length === 0 ? setNudged(n => n + 1) : attempt('research', async () => {
-    setStyle(text)
+  const research = (text) => available.length === 0 ? setNudged(n => n + 1) : attempt('research', async (signal) => {
+    setTyped(text)
     setStep('Checking')
-    setBrief(null)
     setQuestion(null)
-    setOutfits([])
-    setSkipped(new Set())
-    await handle(await researchStyle(text.trim(), wear, setStep), text.trim())
+    await handle(await researchStyle(text.trim(), wear, setStep, signal), text.trim(), text.trim(), signal)
   })
 
-  const answer = (text) => attempt('research', async () => {
-    const asked = question
+  const answer = (text) => attempt('research', async (signal) => {
     setStep('Checking')
-    setQuestion(null)
+    const result = await answerQuestion(question.thread, question.typed, text.trim(), wear, setStep, signal)
+    await handle(result, question.typed, `${question.typed}. ${text.trim()}`, signal)
+  })
+
+  // The agent either asks one question or returns a brief to dress from. Until then, what was on
+  // screen stays: if this fails, it is still there.
+  const handle = async ({ question: asked, brief }, typed, said, signal) => {
     setReply('')
-    await handle(await answerQuestion(asked.thread, asked.typed, text.trim(), wear, setStep), asked.typed, `${asked.typed}. ${text.trim()}`)
-  })
-
-  // The agent either asks one question or returns a brief to dress from.
-  const handle = async (result, typed, words = typed) => {
-    if (result.question) return setQuestion({ ...result.question, typed })
+    setQuestion(asked ? { ...asked, typed } : null)
+    if (asked) return
     // Personal details the agent split off (fit, body, plans) fill "Where to?" for the outfits.
     // Whatever it held was about the last search.
-    const where = result.brief.needs || ''
-    setContext(where)
-    setSaid(words)
-    setBrief(result.brief)
-    if (ready.length) await dress(result.brief, where, words)
+    const next = { id: `run:${Date.now()}`, typed, said, context: brief.needs || '', brief, skipped: [], outfits: [] }
+    setContext(next.context)
+    setRun(next)
+    store.addRun(next).catch(() => {})   // a convenience: never in the way of the outfits
+    onOpen(next.id)
+    if (now.current.length) await dress(next, signal)
   }
 
-  // Picks the outfits, then draws them all at once. Pictures arrive one by one.
-  const dress = async (wanted, where = context.trim(), words = said) => {
-    setBusy('compose')
-    setOutfits([])
-    const made = await composeOutfits(wanted, ready, where, wear, words)
-    const looks = made.map(o => ({ ...o, id: store.newId(), style: wanted.style }))
-    setOutfits(looks)
-    looks.forEach(draw)
+  // Changes a result on screen and in the store. It may no longer be the one on screen.
+  const change = (id, fn) => {
+    setRun(r => r?.id === id ? fn(r) : r)
+    return store.change('kv', id, fn).catch(() => {})
   }
 
-  const redo = () => attempt('compose', () => {
-    const kept = brief.rules.filter((_, i) => !skipped.has(i))
-    if (skipped.size) sendFeedback(brief.style, kept.map(r => r.text), brief.rules.filter((_, i) => skipped.has(i)).map(r => r.text))
-    return dress({ ...brief, rules: kept })
+  // It may be saved too, even since a drawing began. Then both copies become what the saved one is.
+  const changeLook = async (runId, lookId, patch) => {
+    let now = patch
+    await store.change('looks', lookId, l => (now = { ...l, ...patch }))
+    await change(runId, r => ({ ...r, outfits: r.outfits.map(o => o.id === lookId ? { ...o, ...now } : o) }))
+    reload('looks')
+  }
+
+  const drawFor = (runId, look) => draw(look, look.style, patch => changeLook(runId, look.id, patch))
+
+  // Picks the outfits, then draws them all at once. Pictures arrive one by one. Returns the
+  // outfits these replace.
+  const dress = async (from, signal) => {
+    setBusy(from.id)
+    const { brief, skipped, said } = from
+    const kept = brief.rules.filter((_, i) => !skipped.includes(i))
+    const made = await composeOutfits({ ...brief, rules: kept }, now.current, from.context, wear, said, signal)
+    const outfits = made.map(o => ({ ...o, id: store.newId(), style: brief.style }))
+    let before = []
+    await change(from.id, r => { before = r.outfits; return { ...r, context: from.context, outfits } })
+    outfits.forEach(o => drawFor(from.id, o))
+    return before
+  }
+
+  const ruleTexts = (skipped) => run.brief.rules.filter((_, i) => run.skipped.includes(i) === skipped).map(r => r.text)
+
+  const redo = () => attempt(run.id, async (signal) => {
+    if (run.skipped.length) sendFeedback(run.brief.style, ruleTexts(false), ruleTexts(true))
+    const outfits = await dress({ ...run, context: context.trim() }, signal)
+    if (outfits.length) tell('Outfits redone', () => change(run.id, r => ({ ...r, outfits })))
   })
 
-  const update = (id, change) => setOutfits(list => list.map(o => o.id === id ? { ...o, ...change } : o))
-
-  const draw = async (look) => {
-    update(look.id, { drawing: true, failed: '' })
-    try {
-      const image = await toStored(await drawLook(person, garments, look.item_ids, look.style))
-      update(look.id, { image, drawing: false })
-      const saved = await store.get('looks', look.id)   // it may have been saved while drawing
-      if (saved) {
-        await store.put('looks', { ...saved, image })
-        reload()
-      }
-    } catch (e) {
-      update(look.id, { drawing: false, failed: e.message })
-    }
-  }
-
-  const save = ({ drawing, failed, ...look }) => attempt('', async () => {
-    if (brief) sendFeedback(brief.style, brief.rules.filter((_, i) => !skipped.has(i)).map(r => r.text), [])
+  const save = (look) => guard(async () => {
+    sendFeedback(run.brief.style, ruleTexts(false), [])
     await store.put('looks', { ...look, added: Date.now() })
-    update(look.id, { saved: true })
-    reload()
+    reload('looks')
   })
 
-  const toggle = (i) => setSkipped(s => {
-    const next = new Set(s)
-    if (!next.delete(i)) next.add(i)
-    return next
+  const toggle = (i) => change(run.id, r => ({
+    ...r, skipped: r.skipped.includes(i) ? r.skipped.filter(x => x !== i) : [...r.skipped, i],
+  }))
+
+  const usePhoto = ([file]) => guard(async () => {
+    await store.put('kv', { id: 'person', image: await toStored(await shrink(file, 1024)) })
+    await reload('person')
+    tell('Photo added. Redraw to wear these.')
   })
 
-  const home = !brief && !question && busy !== 'research'
+  const ask = (e) => { e.preventDefault(); if (!busy && typed.trim().length > 1) research(typed) }
 
   return (
     <>
@@ -118,21 +168,25 @@ export default function StyleView({ garments, person, wear, reload, goToWardrobe
             Put clothes in your wardrobe first <span aria-hidden="true">→</span>
           </button>
         )}
-        <form className="ask" onSubmit={e => { e.preventDefault(); if (style.trim().length > 1) research(style) }}>
-          <input spellCheck aria-label="Style" placeholder="Type whatever you want about style" value={style} maxLength={300}
-                 onChange={e => setStyle(e.target.value)} autoComplete="off" enterKeyHint="go" />
-          <button className="primary" disabled={!!busy || style.trim().length < 2}>Go</button>
+        <form className="ask" onSubmit={ask}>
+          <Grow aria-label="Style" placeholder="Type whatever you want about style" value={typed} maxLength={300}
+                onChange={setTyped} autoComplete="off" enterKeyHint="go" />
+          {!home && !busy && (
+            <button type="button" className="clear" aria-label="Start over" onClick={() => { show(null); onOpen('') }}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" /></svg>
+            </button>
+          )}
+          <button className="primary" disabled={!!busy || typed.trim().length < 2}>Go</button>
         </form>
 
         {home && (
           <div className="tags">
-            {EXAMPLES.map(x => <button key={x} onClick={() => research(x)}>{x}</button>)}
+            {EXAMPLES.map(x => <button key={x} disabled={!!busy} onClick={() => research(x)}>{x}</button>)}
           </div>
         )}
 
         <div role="status">
-          {busy === 'research' && <p className="working">{step}</p>}
-          {busy === 'compose' && <p className="working">Picking your clothes</p>}
+          {busy === 'research' && <Working onStop={() => stop.current.abort()}>{step}</Working>}
         </div>
 
         {question && !busy && (
@@ -142,61 +196,90 @@ export default function StyleView({ garments, person, wear, reload, goToWardrobe
               {question.options.map(o => <button key={o} onClick={() => answer(o)}>{o}</button>)}
             </div>
             <form className="ask" onSubmit={e => { e.preventDefault(); if (reply.trim()) answer(reply) }}>
-              <input spellCheck aria-label="Your answer" placeholder="Or type your own" value={reply} maxLength={80}
-                     onChange={e => setReply(e.target.value)} autoComplete="off" />
+              <Grow aria-label="Your answer" placeholder="Or type your own" value={reply} maxLength={80}
+                    onChange={setReply} autoComplete="off" enterKeyHint="go" />
               <button className="primary" disabled={!reply.trim()}>OK</button>
             </form>
           </section>
         )}
 
-        {brief && busy !== 'compose' && (
+        {shown && (
           <section>
             <div className="brief-head">
-              <h2>{brief.style}</h2>
+              <h2>{shown.brief.style}</h2>
               <div className="palette" aria-hidden="true">
-                {brief.palette.map(c => <i key={c.name} title={c.name} style={{ background: c.hex }} />)}
+                {shown.brief.palette.map(c => <i key={c.name} title={c.name} style={{ background: c.hex }} />)}
               </div>
             </div>
-            {brief.note && <p className="brief-note">{brief.note}</p>}
+            {shown.brief.note && <p className="brief-note">{shown.brief.note}</p>}
             <div className="rules" role="group" aria-label="Style rules, tap to remove">
-              {brief.rules.map((r, i) => (
-                <button key={i} aria-pressed={!skipped.has(i)} className={r.kind === 'avoid' ? 'avoid' : undefined}
-                        onClick={() => toggle(i)}>
-                  {r.kind === 'avoid' ? `No ${r.text}` : r.text}
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    {skipped.has(i) ? <path d="M12 6v12M6 12h12" /> : <path d="M7 7l10 10M17 7L7 17" />}
-                  </svg>
-                </button>
-              ))}
+              {shown.brief.rules.map((r, i) => {
+                const off = shown.skipped.includes(i)
+                return (
+                  <button key={i} aria-pressed={!off} className={r.kind === 'avoid' ? 'avoid' : undefined}
+                          onClick={() => toggle(i)}>
+                    {r.kind === 'avoid' ? `No ${r.text}` : r.text}
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      {off ? <path d="M12 6v12M6 12h12" /> : <path d="M7 7l10 10M17 7L7 17" />}
+                    </svg>
+                  </button>
+                )
+              })}
             </div>
 
             {ready.length === 0 ? (
               <button className="primary wide" onClick={goToWardrobe}>Add clothes</button>
             ) : (
-              <div className="ask">
-                <input spellCheck aria-label="Where to (optional)" placeholder="Where to? Optional" value={context}
-                       onChange={e => setContext(e.target.value)} maxLength={240} />
-                <button className="primary" onClick={redo} disabled={!!busy}>
-                  Redo
-                </button>
-              </div>
+              <form className="ask" onSubmit={e => { e.preventDefault(); if (!busy) redo() }}>
+                <Grow aria-label="Where to (optional)" placeholder="Where to? Optional" value={context}
+                      onChange={setContext} maxLength={240} enterKeyHint="go" />
+                <button className="primary" disabled={!!busy}>Redo</button>
+              </form>
             )}
           </section>
         )}
 
+        <div role="status">
+          {busy && busy !== 'research' && <Working onStop={() => stop.current.abort()}>Picking your clothes</Working>}
+        </div>
         {error && <p role="alert" className="error">{error}</p>}
 
+        {home && recent.length > 0 && (
+          <section className="recent" aria-label="Recent">
+            {recent.map(r => (
+              <button key={r.id} onClick={() => onOpen(r.id)}>
+                <Frame look={{ ...r.outfits.find(pictureOf) || r.outfits[0], name: '' }} garments={garments} />
+                <span>{r.brief.style}</span>
+              </button>
+            ))}
+          </section>
+        )}
       </div>
 
-      <div className="looks">
-        {outfits.map(look => (
-          <Outfit key={look.id} look={look} garments={garments}>
-            <button onClick={() => save(look)} disabled={!!busy || look.saved}>{look.saved ? 'Saved' : 'Save'}</button>
-            <button onClick={() => draw(look)} disabled={look.drawing}>Redraw</button>
-            {!person && <button onClick={goToWardrobe}>Use my photo</button>}
-          </Outfit>
-        ))}
-      </div>
+      {shown?.outfits.length > 0 && (
+        <>
+          {!person && (
+            <FileButton className="nudge" accept="image/*" onFiles={usePhoto}>
+              Use my photo <span aria-hidden="true">→</span>
+            </FileButton>
+          )}
+          <div className={busy === shown.id ? 'looks waiting' : 'looks'}>
+            {shown.outfits.map(outfit => {
+              const saved = looks.find(l => l.id === outfit.id)
+              const look = saved || outfit   // it may have been changed in Looks
+              return (
+                <Outfit key={look.id} look={{ ...look, ...work[look.id] }} garments={garments}
+                        onChange={patch => changeLook(shown.id, look.id, patch)}>
+                  <button onClick={() => save(look)} disabled={!!busy || !!saved}>{saved ? 'Saved' : 'Save'}</button>
+                  <button onClick={() => drawFor(shown.id, look)} disabled={work[look.id]?.drawing}>
+                    {pictureOf(look) ? 'Redraw' : 'Draw'}
+                  </button>
+                </Outfit>
+              )
+            })}
+          </div>
+        </>
+      )}
     </>
   )
 }

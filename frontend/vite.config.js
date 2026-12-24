@@ -9,6 +9,8 @@ export default defineConfig({
       '/api': {
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
+        // Pressing Stop has to reach the server, or it goes on spending AI calls.
+        configure: proxy => proxy.on('proxyReq', (out, _, res) => res.on('close', () => out.destroy())),
       },
     },
   },

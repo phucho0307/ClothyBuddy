@@ -1,9 +1,10 @@
 import 'fake-indexeddb/auto'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from '../app/App.jsx'
 import * as store from '../app/store.js'
+import { BRIEF, garment, image, lookUp, reply, routes, stream } from './helpers.js'
 
 // jsdom has no canvas, so photos pass through untouched.
 vi.mock('../app/images.js', async (original) => ({
@@ -11,45 +12,6 @@ vi.mock('../app/images.js', async (original) => ({
   shrink: vi.fn(async (blob) => blob),
   toStored: async (blob) => ({ buf: new Uint8Array([1, 2, 3]).buffer, mime: blob.type }),
 }))
-
-const image = { buf: new Uint8Array([1, 2, 3]).buffer, mime: 'image/jpeg' }
-const garment = (id, category, type) =>
-  ({ id, category, type, colour: 'black', fabric: 'wool', detail: '', warmth: 'warm', added: 1, image })
-
-const BRIEF = {
-  style: 'goth', month: 'December 2026', summary: 'Dark and long.', palette: [{ name: 'black', hex: '#000000' }],
-  rules: [{ kind: 'garment', text: 'Long velvet coat', sources: [0, 1] }, { kind: 'avoid', text: 'neon', sources: [0] }],
-  sources: [{ title: 'A', url: 'https://a.com', domain: 'a.com' }, { title: 'B', url: 'https://b.com', domain: 'b.com' }],
-  verified: true,
-}
-
-const stream = (...events) => {
-  // Split mid-line to prove the reader buffers partial lines.
-  const text = events.map(e => JSON.stringify(e) + '\n').join('')
-  const bytes = new TextEncoder().encode(text)
-  const chunks = [bytes.slice(0, 7), bytes.slice(7)]
-  return { ok: true, body: { getReader: () => ({
-    read: async () => chunks.length ? { value: chunks.shift(), done: false } : { done: true },
-  }) } }
-}
-const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body })
-
-let routes
-beforeEach(async () => {
-  await store.eraseAll()
-  await store.put('kv', { id: 'agreed' })
-  await store.put('kv', { id: 'wear', value: 'both' })
-  URL.createObjectURL = vi.fn(() => 'blob:x')
-  URL.revokeObjectURL = vi.fn()
-  window.scrollTo = vi.fn()
-  routes = { render: () => reply({ image: 'aW1n', mime: 'image/png' }), feedback: () => reply({}, 204) }
-  global.fetch = vi.fn(async (url, options) => routes[url.split('/').pop()](options))
-})
-
-const lookUp = async (user) => {
-  await user.type(await screen.findByLabelText('Style'), 'goth')
-  await user.click(screen.getByRole('button', { name: 'Go' }))
-}
 
 describe('Clothy Buddy', () => {
   it('asks what you wear before anything else, and sends it', async () => {
@@ -146,9 +108,6 @@ describe('Clothy Buddy', () => {
   })
 
   it('saves a look made from the user’s own clothes', async () => {
-    // jsdom has no modal dialogs.
-    HTMLDialogElement.prototype.showModal = function () { this.open = true }
-    HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event('close')) }
     await store.put('garments', garment('g1', 'top', 'shirt'))
     await store.put('garments', garment('g2', 'bottom', 'jeans'))
     const user = userEvent.setup()
@@ -182,7 +141,7 @@ describe('Clothy Buddy', () => {
     await user.click(screen.getByRole('button', { name: 'Select' }))   // each action ends selecting
     await user.click(screen.getByRole('button', { name: 'black boots' }))
     await user.click(screen.getByRole('button', { name: 'Delete' }))
-    await user.click(screen.getByRole('button', { name: 'Delete 1 for good' }))
+    await user.click(screen.getByRole('button', { name: 'Delete 1' }))
     await waitFor(async () => expect((await store.all('garments')).map(g => g.id).sort()).toEqual(['a', 'b', 'd']))
 
     let sent
