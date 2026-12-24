@@ -1,0 +1,114 @@
+"""Agent API. No accounts and no user storage: each request carries what it needs."""
+
+import base64
+import json
+import logging
+
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import StreamingResponse
+from slowapi import Limiter
+from slowapi.util import get_remote_address
+
+from agent import dress_graph, plan, stages, store, style_graph
+from agent.harness import AgentError
+from agent.schemas import (
+    AnswerRequest, BriefRequest, ComposeRequest, FeedbackRequest, GarmentTags, OutfitSet, PlanRequest,
+    PlanSet,
+)
+from services.images import validate_image
+
+router = APIRouter(prefix="/agent", tags=["agent"])
+limiter = Limiter(key_func=get_remote_address)
+
+log = logging.getLogger("agent")
+
+MAX_RENDER_GARMENTS = 8
+
+
+async def _read(file: UploadFile, label: str) -> tuple[bytes, str]:
+    data = await file.read()
+    validate_image(file, data, label)
+    return data, file.content_type.split(";")[0].strip()
+
+
+@router.post("/tag", response_model=GarmentTags)
+@limiter.limit("120/hour;400/day")
+async def tag(request: Request, image: UploadFile = File(...)):
+    data, mime = await _read(image, "Photo")
+    try:
+        return await stages.tag(data, mime)
+    except AgentError as exc:
+        raise HTTPException(exc.status, exc.message)
+
+
+def _stream(events):
+    """Newline-delimited JSON: steps, then a brief, a question or an error."""
+    async def lines():
+        try:
+            async for event in events:
+                yield json.dumps(event) + "\n"
+        except AgentError as exc:
+            yield json.dumps({"type": "error", "message": exc.message}) + "\n"
+        except Exception as exc:  # headers are already sent, so report in-band
+            log.error("style graph failed: %s", type(exc).__name__)
+            yield json.dumps({"type": "error", "message": "Something broke. Try again."}) + "\n"
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+
+@router.post("/brief")
+@limiter.limit("20/hour;60/day")
+async def brief(request: Request, body: BriefRequest):
+    return _stream(style_graph.run(body.style, body.wear))
+
+
+@router.post("/answer")
+@limiter.limit("20/hour;60/day")
+async def answer(request: Request, body: AnswerRequest):
+    return _stream(style_graph.answer(body.thread, body.style, body.answer, body.wear))
+
+
+@router.post("/outfits", response_model=OutfitSet)
+@limiter.limit("30/hour;120/day")
+async def outfits(request: Request, body: ComposeRequest):
+    try:
+        return await dress_graph.dress(body)
+    except AgentError as exc:
+        raise HTTPException(exc.status, exc.message)
+
+
+@router.post("/plan", response_model=PlanSet)
+@limiter.limit("30/hour;120/day")
+async def plan_week(request: Request, body: PlanRequest):
+    """A week of events -> one outfit each. Words only; nothing is kept."""
+    try:
+        return await plan.plan_week(body)
+    except AgentError as exc:
+        raise HTTPException(exc.status, exc.message)
+
+
+@router.post("/feedback", status_code=204)
+@limiter.limit("60/hour")
+async def feedback(request: Request, body: FeedbackRequest):
+    store.add_feedback(body.style, body.kept, body.removed)
+
+
+@router.get("/trace")
+async def trace():
+    """Today's calls per step: counts, tokens, cost, time. No content."""
+    return {"spent_today": round(store.spent_today(), 6), "steps": store.trace_summary()}
+
+
+@router.post("/render")
+@limiter.limit("60/hour;150/day")
+async def render(request: Request, garments: list[UploadFile] = File(...), person: UploadFile | None = File(None),
+                 style: str = Form("", max_length=300), names: str = Form("", max_length=1200)):
+    if len(garments) > MAX_RENDER_GARMENTS:
+        raise HTTPException(400, f"Pick at most {MAX_RENDER_GARMENTS} garments.")
+    person_img = await _read(person, "Your photo") if person else None
+    items = [await _read(g, "Garment photo") for g in garments]
+    try:
+        data, mime = await stages.render(person_img, items, style, names)
+    except AgentError as exc:
+        raise HTTPException(exc.status, exc.message)
+    return {"image": base64.b64encode(data).decode(), "mime": mime}

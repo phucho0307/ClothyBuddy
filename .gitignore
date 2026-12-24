@@ -3,12 +3,12 @@ backend/.venv/
 backend/__pycache__/
 backend/**/__pycache__/
 backend/**/*.pyc
-backend/catalog.db
+backend/agent.db
 *.pyc
+backend/.pytest_cache/
 
 # Environment — never commit secrets
 backend/.env
-backend/secret_key.txt
 
 # Node
 frontend/node_modules/

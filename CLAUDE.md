@@ -4,92 +4,52 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-OutfitAI ("Clothy Buddy") is an AI outfit visualizer: a user uploads a full-body photo + clothing items, sets style constraints, and gets AI-generated images of themselves wearing suggested outfits. It is a monorepo with a Python/FastAPI `backend/` and a React/Vite `frontend/`. There is also an empty stray `outfit-visualizer/` subdirectory — ignore it.
-
-Note: `README.md` is partly out of date relative to the code (e.g. it describes only the upload flow and lists `gemini-2.0-flash-preview-image-generation` as the image model; the actual default is now `gemini-3.1-flash-image-preview`, and a SQLite catalog + client-side auth/wardrobe have since been added). Trust the code over the README when they conflict.
+Clothy Buddy: a user names a style, an AI agent researches it, and builds outfits from clothes they already own. Python/FastAPI `backend/`, React/Vite `frontend/`. Design, costs and roadmap: [docs/AGENT_PLAN.md](docs/AGENT_PLAN.md).
 
 ## Commands
 
-All backend commands run from `backend/` with the venv active; all frontend commands run from `frontend/`.
-
-**Backend** (Python 3.11+):
 ```bash
-cd backend
-python -m venv .venv && .venv\Scripts\activate   # Windows; use source .venv/bin/activate elsewhere
-pip install -r requirements-dev.txt              # dev: includes pytest; use requirements.txt for production
-uvicorn main:app --reload --port 8000            # run dev server
-pytest                                            # run all tests
-pytest tests/test_outfits_validation.py           # single file
-pytest tests/test_health.py::test_health_returns_ok   # single test
-python -m scripts.seed_catalog                     # optional: build catalog.db from Kaggle dataset
-```
+# from backend/, venv active
+pip install -r requirements-dev.txt
+uvicorn main:app --reload --port 8000
+pytest
+pytest tests/test_agent.py::test_call_cap      # single test
 
-**Frontend** (Node 18+):
-```bash
-cd frontend
+# from frontend/
 npm install
-npm run dev          # Vite dev server on :5173, proxies /api -> 127.0.0.1:8000
+npm run dev          # :5173, proxies /api -> 127.0.0.1:8000
 npm run build
-npm test             # vitest run (one-shot)
-npm run test:watch   # vitest watch
-npx vitest run src/__tests__/App.test.jsx   # single test file
+npm test
 ```
 
-**Docker** (backend only): `docker compose up --build` from repo root. The Gemini key is **not** baked into the image — it is read at container start from `backend/.env` (gitignored).
+`docker compose up --build` runs the backend only.
 
-Run both servers locally for full-stack dev; the Vite proxy avoids CORS during development.
+## Configuration
 
-## Required configuration
-
-The backend requires:
-- **`GEMINI_API_KEY`** (in `backend/.env`) — without it, `/api/outfits/generate` raises at runtime. Tests mock the service, so they run without a real key.
-- **`DATABASE_URL`** (in `backend/.env`, defaults to `postgresql+asyncpg://outfit:outfit@localhost:5432/outfit`) — PostgreSQL connection string. The schema is created via Alembic migrations.
-- **`JWT_SECRET_KEY`** (in `backend/.env`) — required for Phase 2 auth. Generate with `python -c "from secrets import token_urlsafe; print(token_urlsafe(32))"`. The app refuses to start without it.
+`backend/.env`: `GEMINI_API_KEY` (required to do anything), `TAVILY_API_KEY` (web search; required to research a new style, the agent never guesses), `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (free pictures with FLUX.2 klein 4B, about 18 a day; FLUX.2 dev is sharper but uses the free daily allowance after about 4; without them Gemini draws, which needs billing), `AGENT_DAILY_USD`. All settings go through `backend/config.py`.
 
 ## Architecture
 
-### Backend — stateless API over Gemini (+ PostgreSQL Phase 1 plumbing, Phase 2 JWT auth)
+- `backend/agent/style_graph.py`: LangGraph for researching a style. Junk guard, gate (style / vague / nonsense / unsafe), one clarifying question via `interrupt`, then search, store, retrieve, check, one follow-up search. Uses web, never wardrobe.
+- `backend/agent/dress_graph.py`: LangGraph for building outfits. Filter wardrobe to the brief, compose, check (plus a model check against the person's needs, which outrank the brief), one repair, score. No web, no checkpointer.
+- `backend/agent/plan.py`: week planner. A week of events (work 9–5, leg day...) + wardrobe -> one outfit per event in one call; code checks completeness and that tops/bottoms aren't worn two days running. No web, nothing stored.
+- `backend/agent/stages.py`: prompts and the code that checks model output (quotes, two-site rule, outfit checks). `knowledge.py`: chunking, embeddings and retrieval over public pages (sqlite-vec).
+- `backend/agent/harness.py`: `Run`, which wraps every model, embedding and search call.
+- `backend/agent/schemas.py`: typed contracts. `store.py`: SQLite for briefs, aliases, rule feedback, daily spend and content-free traces.
+- `backend/routers/agent.py`: HTTP layer. `/brief` and `/answer` stream newline-delimited JSON; the rest are plain JSON.
+- `backend/evals/`: live evals (`python -m evals.run gate|compose|styles`); they spend real API calls.
+- `frontend/src/app/store.js`: IndexedDB and backup. `client.js`: API calls. `StyleView`, `WardrobeView`, `PlanView`, `LooksView`: the four tabs. The week plan lives in IndexedDB `kv` under `plan`.
 
-`main.py` registers two routers under `/api`: `outfits` and `catalog`. The core endpoint `POST /api/outfits/generate` ([backend/routers/outfits.py](backend/routers/outfits.py)) accepts multipart form data, validates image type/size/count, then delegates to a **3-step Gemini pipeline** in [backend/services/gemini.py](backend/services/gemini.py):
-
-1. **Analyze** — all clothing images → structured per-garment descriptions (text model).
-2. **Plan** — descriptions + person photo + constraints → exactly `NUM_OUTFITS` outfit plans as JSON, each with an `image_prompt` (text model).
-3. **Generate** — each plan's `image_prompt` + the person photo → one image of the person wearing the outfit (image model). These run in parallel via `asyncio.gather`.
-
-Key design points to preserve when editing:
-- **Nothing is persisted in the generation flow.** Uploaded images live in memory for one request and are discarded. **Phase 1 adds PostgreSQL infrastructure (schema via Alembic) but does not yet write user data; user persistence lands in later phases (Phase 2: auth, Phase 3: wardrobe, Phase 4: async jobs).** Do not add disk writes or DB storage of user images in the generation path.
-- The Gemini SDK is synchronous; calls are wrapped in `asyncio.to_thread` to avoid blocking the event loop, and in `_call_with_retry` (exponential backoff on 5xx `ServerError`, which the flash models throw under load).
-- Step 3 catches exceptions per-image and returns an outfit object with `has_image: false` and an `error` string rather than failing the whole request — partial success is intentional.
-
-Clothing can come from two sources, both merged into one `clothing_items` list before the pipeline: uploaded files (`clothing_images`, with a parallel `clothing_categories` CSV) and built-in catalog selections (`catalog_item_ids`, resolved to image bytes from disk).
-
-### Authentication (Phase 2)
-
-`/api/outfits/generate` now requires a valid user account (JWT auth via httpOnly cookies). Users create accounts via `POST /api/auth/signup` (email + username + password), log in via `POST /api/auth/login`, and refresh access tokens via `POST /api/auth/refresh`. **Anonymous users get 2 free generations per session before auth is required** — a UX feature (not real abuse prevention; determined users can bypass by clearing cookies) that balances portfolio demo appeal with establishing the auth/paywall pattern.
-
-Auth tokens are stored in httpOnly, SameSite-protected cookies, immune to XSS. Logout via `POST /api/auth/logout` bumps `User.tokens_invalidated_after` so all existing tokens become invalid. Rate limiting (slowapi) protects signup/login/refresh from brute force (5 attempts / 15 min per IP).
-
-### Catalog — optional SQLite
-
-[backend/services/catalog.py](backend/services/catalog.py) is the only module that touches `sqlite3`; everything else goes through it. The DB (`backend/catalog.db`, gitignored) is built by `scripts/seed_catalog.py` from a Kaggle fashion dataset. **The catalog is optional**: every catalog function returns empty/false when `catalog.db` is absent, so the app works fully without seeding.
-
-### Frontend — 4-step wizard, client-side state
-
-[frontend/src/App.jsx](frontend/src/App.jsx) is a step state machine (`step` 0–3: Photo → Closet → Style → Results) that owns all flow state and builds the multipart `FormData` for `/api/outfits/generate`. Steps are in `components/Step{1..4}*.jsx`.
-
-Auth, wardrobe, and profiles are **entirely client-side** (no backend persistence) via hooks in `frontend/src/hooks/`:
-- `useAuth` — demo-only auth storing plaintext credentials in `localStorage`. Not for production; do not present it as secure.
-- `useWardrobe` — per-user saved clothing in **IndexedDB** (`cbp-wardrobe`), with client-side image compression (canvas → JPEG, max 1024px), a one-time migration from a legacy localStorage+base64 format, and object-URL lifecycle management. `usageCount`/`maxReuses` track how often items have been worn.
-- `useProfiles` — saved person photos.
-
-When a guest user (items added before login) signs in, `App.jsx` migrates their in-memory uploads into the logged-in user's IndexedDB wardrobe (see the `guestMigrating` effect). Wardrobe items used in a generation get their `usageCount` bumped via `wardrobe.recordUsage`.
-
-API base/token are centralized in [frontend/src/api.js](frontend/src/api.js) and read from `VITE_API_BASE_URL` / `VITE_API_TOKEN` (both default to empty, relying on the dev proxy).
+Rules to keep:
+- **Wardrobe, photos and saved looks stay on the device.** The server never stores them; `agent.db` holds only public style briefs and a daily spend total.
+- **The stage that reads the web never sees a wardrobe or photo**, and the stages that do have no web access.
+- Every model or search call goes through `Run`, which enforces call and spend caps in code. Logs never contain content.
+- A style rule is shown only if 2+ separate sites back it; briefs are cached only when verified.
+- `truststore` must be injected before other imports in `main.py`; some machines intercept TLS.
 
 ## Testing notes
 
-- **Backend** (`backend/tests/`, pytest): `conftest.py` provides a `TestClient`, real image-byte fixtures (via Pillow), and `MOCK_OUTFITS`. Tests mock `generate_outfit_visualizations` rather than hitting Gemini.
-- **Frontend** (`frontend/src/__tests__/`, vitest + Testing Library, jsdom): config lives in `vite.config.js` under the `test` key; `src/test-setup.js` is the setup file.
+Backend tests fake model and search calls and need no key or network. `tests/test_loops.py` fuzzes the agent loops with Hypothesis; run it deeper with `FUZZ=1000` after changing a graph. Live evals share the app's free daily Gemini quota (500 requests per model). Frontend tests use `fake-indexeddb` and mock image resizing, because jsdom has no canvas.
 
 # CLAUDE.md
 

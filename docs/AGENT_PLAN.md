@@ -1,0 +1,113 @@
+# Clothy Buddy: style agent plan
+
+A user names any style ("goth, December 2026"). The agent researches it, shows what it found for approval, then builds outfits from clothes the user already owns. Their wardrobe never goes into a database.
+
+Prices and terms below were checked on 21 December 2026.
+
+## Where the user's data lives
+
+| Data | Where it is kept | When it leaves the device |
+|---|---|---|
+| Clothing photos | Device only | Once each, shrunk to 512 px, to be labelled. Our server does not save it. |
+| Labels ("black wool coat") | Device only | As plain words, each time outfits are built |
+| Body photo | Device only | Each time outfits are drawn, with the clothes in them |
+| Saved looks | Device only | Never |
+| Style briefs | Our server | They come from public web pages and are shared by all users |
+
+"Stored locally" is not the same as "never sent". Labelling and try-on send photos to Google's AI. The first screen says only "Your wardrobe is private and safe", so the privacy policy must cover this before launch.
+
+**Use a billed Gemini key before anyone else uses the app.** On the free tier Google may use submitted content to improve its products, and people may review it. On the paid tier it is not used that way.
+
+### Web
+
+- Data sits in IndexedDB, private to this browser on this device.
+- Clearing browser data deletes it. Safari can also erase a site's data after 7 days without a visit; adding the app to the Home Screen avoids most of that.
+- So the app asks the browser for persistent storage and offers a backup file, which also moves a wardrobe to a new phone.
+
+### Mobile
+
+1. **Now:** the web app installs to the Home Screen on iOS and Android, with the camera available from "Add clothes".
+2. **Next:** wrap the same code with Capacitor for the App Store and Play Store. Only `store.js` changes: photos move to the app's private folder and labels to SQLite, which the system does not evict.
+3. **Later:** label clothes on the phone itself. Then clothing photos would leave the device only for try-on.
+
+If users ask for sync, encrypt on the device with a key we never hold, or save the backup to their own iCloud or Google Drive.
+
+## How the agent works
+
+```
+photo ──► TAG ──► labels, on device ───────────────────────────┐
+                                                               ▼
+text ──► STYLE GRAPH ──────────────────► brief ──► user edits ──► DRESS GRAPH ──► outfits ──► RENDER
+         guard ─ gate ─ (1 question)                               fit ─ compose ─ check
+         ─ search ─ store chunks ─ retrieve                        ─ (repair) ─ score
+         ─ check ─ (search again)
+```
+
+Two LangGraph graphs, split on purpose: the style graph reads the web and sees only public text; the dress graph sees the wardrobe and has no web access.
+
+1. **Tag.** One cheap vision call per garment, once ever.
+2. **Research (style graph).**
+   - *Guard:* code rejects keyboard mash for free. A cheap *gate* call labels the text style, vague, nonsense or unsafe (only nudity, minors, hate and AI tricks are unsafe). Vague text gets one quick question with three options. The gate also splits a request in two: the well-known style to research ("summer wedding guest") and the asker's own details ("hide belly"). Details go only to outfit building, never into research or the shared cache.
+   - *Search and store:* two Tavily searches; pages are cleaned, chunked, embedded (`gemini-embedding-001`, 768 dims) and kept in SQLite with sqlite-vec, so the next user of that style reads stored research instead of searching. Stored pages refresh after 30 days. If embeddings are unavailable (the free tier allows 1,000 texts a day, about 15 new styles), pages are stored anyway and ranked by fashion terms instead.
+   - *Check:* the model drafts rules with word-for-word quotes. Code confirms each quote is on the page it names and is about the rule, and counts separate sites. A rule is shown only with 2+ sites. Fewer than 3 such rules: one follow-up search. Verified briefs (4+ rules) are cached; otherwise the user gets an honest "couldn't confirm".
+3. **Confirm.** The user unticks rules they don't want. This is the approval step.
+4. **Compose (dress graph).** Code first keeps only garments that fit the brief (at most 8 per category, or 20 when the person gave needs) and stops early if nothing fits. The model gets the brief and those labels, no photos. Code rejects made-up garments, duplicates and incomplete outfits, allows one repair, then ranks outfits by how many brief terms they hit. The person's needs (show muscles, rain, sore feet) come before the brief: a second call that sees the needs but not the brief flags outfits that go against them, before and after repair, and if it fails the outfits are still returned. Rules the user keeps or removes are fed back to rank rules next time.
+5. **Render.** Automatic. Each outfit becomes one generated photo of the user wearing it, or of a model if they have not added their photo. The real clothes are shown underneath. This is the main result and most of the cost: about $0.10 for 3 pictures.
+
+Every loop is bounded (one question, one follow-up search, one repair), and a second pass is a bonus: if it fails or comes back worse, the first answer still stands. `tests/test_loops.py` checks this by playing a model, search and network that misbehave at random. It is cheaper, faster and testable than a free-running agent.
+
+### The harness
+
+`backend/agent/harness.py` wraps every model and search call. Its limits are code, so no prompt or web page can override them.
+
+| Control | Setting |
+|---|---|
+| Calls per run | tag 5, style 16, compose 8, render 1 |
+| Tokens per run | tag 4k, style 90k, compose 40k |
+| Daily spend, all users | $1.00 (`AGENT_DAILY_USD`) |
+| Rate limits per IP per hour | tag 120, style 20, compose 30, render 60 |
+| Embeddings | paced under the free tier's 100 a minute; if room is more than 12 s away, chunks are ranked by fashion terms instead |
+| Timeouts | 15 s text, 90 s image |
+| Busy or broken model | next model in the list |
+| Output | must match a schema, then pass code checks |
+| Logs | model, tokens, cost and time; never content (`GET /api/agent/trace`) |
+
+**Hostile web pages.** The stage that reads the web never sees a wardrobe or photo. The stages that do have no web access. The worst a malicious page can do is suggest a bad style rule, which the user sees before it is used.
+
+## Cost
+
+| Step | Cost | Basis |
+|---|---|---|
+| Label one garment | $0.0005 | measured |
+| Check typed text | $0.0002 | measured, 20-case eval |
+| Research a new style | $0.005 for the model, plus 2 or 3 searches | measured on goth, old money, y2k; 15–60 s on the free embedding tier |
+| Same style again that month, any user | $0 | verified briefs are cached |
+| Build outfits | $0.0007 | measured with 6 garments |
+| One picture | $0 on Cloudflare (about 75 a day), $0.034 on Gemini | Gemini is list price, not yet run |
+
+A user with 40 garments who builds outfits 10 times costs about **$1.05** in the first month, of which $1.01 is pictures (3 each time), plus their share of research.
+
+What keeps it cheap: label once, share briefs, and send words instead of photos when choosing outfits. Pictures are the natural thing to charge for.
+
+### Choices behind that
+
+- **Text: `gemini-3.5-flash-lite`** ($0.30 in, $2.50 out per million tokens), falling back to `gemini-3.1-flash-lite`. The 3.1 model is slightly cheaper but often stalled during testing.
+- **Images: `gemini-3.1-flash-lite-image`** ($0.0336 each), half the price of the full Flash image model.
+- **Search: Tavily**, not Google Search grounding. Google's terms forbid caching grounded results or showing them to anyone but the person who asked, which rules out shared briefs, and grounding is not on the free API tier. Tavily is reported to include 1,000 free searches a month, then about $0.008 each. Confirm that, and its caching terms, when you sign up.
+- **Age.** Google's Gemini terms bar apps aimed at, or likely to be used by, under-18s. The 18+ prompt was removed on request; revisit before a public launch.
+
+## Roadmap
+
+| Phase | Work | Done when |
+|---|---|---|
+| 1. Core | Agent, harness, local storage, new UI | Built |
+| 2. Turn it on | Tavily key, Gemini billing, first real try-ons | Done except billing: goth, old money and y2k verify |
+| 2b. Real agent | Gate, question, stored research, two-site rule, feedback, evals | Built; gate eval 20/20 |
+| 3. Measure | 20 styles by 5 sample wardrobes, scored for rule accuracy, outfit validity and cost | 90% of common styles verify; no invalid outfit reaches the user |
+| 4. Web launch | HTTPS hosting, bot check, rate limits that work behind the host's proxy, privacy policy | A stranger can use it safely |
+| 5. Stores | Capacitor, native storage, app attestation, paid try-on credits | Approved on both stores |
+| 6. Better | On-device labelling, background removal, learning from which looks get saved (kept on device) | |
+
+Known limit: a pending question lives in server memory for 15 minutes, so it is lost on restart (the user just asks again) and needs one server process or a shared store in production.
+
+Before phase 4: there are no accounts, so per-IP limits and the daily cap are the only protection against abuse. That is fine locally and not enough in public.

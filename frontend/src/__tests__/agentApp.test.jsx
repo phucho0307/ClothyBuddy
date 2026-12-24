@@ -1,0 +1,331 @@
+import 'fake-indexeddb/auto'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import App from '../app/App.jsx'
+import * as store from '../app/store.js'
+
+// jsdom has no canvas, so photos pass through untouched.
+vi.mock('../app/images.js', async (original) => ({
+  ...(await original()),
+  shrink: vi.fn(async (blob) => blob),
+  toStored: async (blob) => ({ buf: new Uint8Array([1, 2, 3]).buffer, mime: blob.type }),
+}))
+
+const image = { buf: new Uint8Array([1, 2, 3]).buffer, mime: 'image/jpeg' }
+const garment = (id, category, type) =>
+  ({ id, category, type, colour: 'black', fabric: 'wool', detail: '', warmth: 'warm', added: 1, image })
+
+const BRIEF = {
+  style: 'goth', month: 'December 2026', summary: 'Dark and long.', palette: [{ name: 'black', hex: '#000000' }],
+  rules: [{ kind: 'garment', text: 'Long velvet coat', sources: [0, 1] }, { kind: 'avoid', text: 'neon', sources: [0] }],
+  sources: [{ title: 'A', url: 'https://a.com', domain: 'a.com' }, { title: 'B', url: 'https://b.com', domain: 'b.com' }],
+  verified: true,
+}
+
+const stream = (...events) => {
+  // Split mid-line to prove the reader buffers partial lines.
+  const text = events.map(e => JSON.stringify(e) + '\n').join('')
+  const bytes = new TextEncoder().encode(text)
+  const chunks = [bytes.slice(0, 7), bytes.slice(7)]
+  return { ok: true, body: { getReader: () => ({
+    read: async () => chunks.length ? { value: chunks.shift(), done: false } : { done: true },
+  }) } }
+}
+const reply = (body, status = 200) => ({ ok: status < 400, status, json: async () => body })
+
+let routes
+beforeEach(async () => {
+  await store.eraseAll()
+  await store.put('kv', { id: 'agreed' })
+  await store.put('kv', { id: 'wear', value: 'both' })
+  URL.createObjectURL = vi.fn(() => 'blob:x')
+  URL.revokeObjectURL = vi.fn()
+  window.scrollTo = vi.fn()
+  routes = { render: () => reply({ image: 'aW1n', mime: 'image/png' }), feedback: () => reply({}, 204) }
+  global.fetch = vi.fn(async (url, options) => routes[url.split('/').pop()](options))
+})
+
+const lookUp = async (user) => {
+  await user.type(await screen.findByLabelText('Style'), 'goth')
+  await user.click(screen.getByRole('button', { name: 'Go' }))
+}
+
+describe('Clothy Buddy', () => {
+  it('asks what you wear before anything else, and sends it', async () => {
+    await store.eraseAll()
+    await store.put('garments', garment('t', 'top', 'jumper'))
+    await store.put('garments', garment('b', 'bottom', 'trousers'))
+    let sent
+    routes.brief = (o) => { sent = JSON.parse(o.body); return stream({ type: 'brief', brief: BRIEF }) }
+    routes.outfits = () => reply({ outfits: [] })
+    const user = userEvent.setup()
+    render(<App />)
+    const start = await screen.findByRole('button', { name: 'Start' })
+    expect(start).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Menswear' }))
+    await user.click(start)
+    await lookUp(user)
+    await waitFor(() => expect(sent).toEqual({ style: 'goth', wear: 'men' }))
+  })
+
+  it('asks an older install what it wears, once', async () => {
+    await store.remove('kv', 'wear')
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Womenswear' }))
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByLabelText('Style')).toBeInTheDocument()
+    expect((await store.get('kv', 'wear')).value).toBe('women')
+  })
+
+  it('goes from style to generated picture to saved look', async () => {
+    await store.put('garments', garment('t', 'top', 'jumper'))
+    await store.put('garments', garment('b', 'bottom', 'trousers'))
+    routes.brief = () => stream({ type: 'step', text: 'Searching' }, { type: 'brief', brief: BRIEF })
+    let sent
+    routes.outfits = (o) => {
+      sent = o.body
+      return reply({ outfits: [{ name: 'Night walk', item_ids: ['t', 'b'], why: 'Dark.', missing: 'a long coat' }] })
+    }
+    const user = userEvent.setup()
+    render(<App />)
+    await lookUp(user)
+    expect(await screen.findByRole('button', { name: 'Long velvet coat' })).toBeInTheDocument()
+    expect(await screen.findByAltText('Night walk')).toBeInTheDocument()   // drawn without another tap
+
+    await user.click(screen.getByRole('button', { name: 'No neon' }))
+    await user.click(await screen.findByRole('button', { name: 'Redo' }))
+    expect(await screen.findByAltText('Night walk')).toBeInTheDocument()   // the generated picture
+
+    const body = JSON.parse(sent)
+    expect(body.brief.rules.map(r => r.text)).toEqual(['Long velvet coat'])
+    expect(Object.keys(body.garments[0]).sort()).toEqual(['category', 'colour', 'detail', 'fabric', 'id', 'type', 'warmth'])
+
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(async () => expect((await store.all('looks'))[0]).toMatchObject({ name: 'Night walk', image: { mime: 'image/png' } }))
+  })
+
+  it('does not carry one search’s details into the next, but keeps the user’s own words', async () => {
+    await store.put('garments', garment('t', 'top', 'jumper'))
+    await store.put('garments', garment('b', 'bottom', 'trousers'))
+    const contexts = []
+    let needs = 'show my muscles'
+    routes.brief = () => stream({ type: 'brief', brief: { ...BRIEF, needs } })
+    routes.outfits = (o) => { contexts.push(JSON.parse(o.body).context); return reply({ outfits: [] }) }
+    const user = userEvent.setup()
+    render(<App />)
+    const search = async (n) => {
+      await user.click(screen.getByRole('button', { name: 'Go' }))
+      await waitFor(() => expect(contexts).toHaveLength(n))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Go' })).toBeEnabled())
+    }
+    await user.type(await screen.findByLabelText('Style'), 'goth')
+    await search(1)
+    needs = ''
+    await search(2)
+    await user.type(screen.getByLabelText('Where to (optional)'), 'a concert')
+    await search(3)
+    expect(contexts).toEqual(['show my muscles', '', 'a concert'])
+  })
+
+  it('shows a picture failure next to its outfit', async () => {
+    await store.put('garments', garment('t', 'onepiece', 'dress'))
+    await store.put('kv', { id: 'person', image })
+    routes.brief = () => stream({ type: 'brief', brief: BRIEF })
+    routes.outfits = () => reply({ outfits: [{ name: 'Night walk', item_ids: ['t'], why: 'Dark.', missing: '' }] })
+    routes.render = () => reply({ detail: 'It needs billing turned on.' }, 503)
+    const user = userEvent.setup()
+    render(<App />)
+    await lookUp(user)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('needs billing')
+    expect(alert.closest('.outfit')).not.toBeNull()
+  })
+
+  it('saves a look made from the user’s own clothes', async () => {
+    // jsdom has no modal dialogs.
+    HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event('close')) }
+    await store.put('garments', garment('g1', 'top', 'shirt'))
+    await store.put('garments', garment('g2', 'bottom', 'jeans'))
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Looks' }))
+    await user.click(screen.getByRole('button', { name: 'New look' }))
+    const save = screen.getByRole('button', { name: /^Save/ })
+    expect(save).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'black shirt' }))
+    await user.click(screen.getByRole('button', { name: 'black jeans' }))
+    await user.type(screen.getByLabelText('Name'), 'Friday')
+    await user.click(save)
+    await waitFor(async () => expect((await store.all('looks'))[0]).toMatchObject({ name: 'Friday', mine: true, item_ids: ['g1', 'g2'] }))
+    expect(await screen.findByText('Mine')).toBeInTheDocument()
+  })
+
+  it('sets clothes aside and deletes them in bulk, and leaves set-aside clothes out of outfits', async () => {
+    await store.put('garments', garment('a', 'top', 'shirt'))
+    await store.put('garments', garment('b', 'bottom', 'jeans'))
+    await store.put('garments', garment('c', 'shoes', 'boots'))
+    await store.put('garments', garment('d', 'onepiece', 'dress'))
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
+    await user.click(screen.getByRole('button', { name: 'Select' }))
+    await user.click(screen.getByRole('button', { name: 'black shirt' }))
+    await user.click(screen.getByRole('button', { name: 'black jeans' }))
+    await user.click(screen.getByRole('button', { name: 'Set aside' }))
+    await waitFor(async () => expect((await store.all('garments')).filter(g => g.away).map(g => g.id).sort()).toEqual(['a', 'b']))
+
+    await user.click(screen.getByRole('button', { name: 'Select' }))   // each action ends selecting
+    await user.click(screen.getByRole('button', { name: 'black boots' }))
+    await user.click(screen.getByRole('button', { name: 'Delete' }))
+    await user.click(screen.getByRole('button', { name: 'Delete 1 for good' }))
+    await waitFor(async () => expect((await store.all('garments')).map(g => g.id).sort()).toEqual(['a', 'b', 'd']))
+
+    let sent
+    routes.brief = () => stream({ type: 'brief', brief: BRIEF })
+    routes.outfits = (o) => { sent = JSON.parse(o.body); return reply({ outfits: [] }) }
+    await user.click(screen.getByRole('button', { name: 'Style' }))
+    await lookUp(user)
+    await waitFor(() => expect(sent.garments.map(g => g.id)).toEqual(['d']))
+  })
+
+  it('points an empty wardrobe at adding clothes instead of searching', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    expect(await screen.findByRole('button', { name: /wardrobe first/ })).not.toHaveClass('glow')
+    await lookUp(user)
+    expect(screen.getByRole('button', { name: /wardrobe first/ })).toHaveClass('glow')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('treats a wardrobe with everything set aside as empty', async () => {
+    await store.put('garments', { ...garment('a', 'top', 'shirt'), away: true })
+    const user = userEvent.setup()
+    render(<App />)
+    await lookUp(user)
+    expect(await screen.findByRole('button', { name: /wardrobe first/ })).toHaveClass('glow')
+    expect(fetch).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Wardrobe' }))
+    expect(screen.getByText('One item per photo.')).toBeInTheDocument()
+    expect(screen.queryByText('Ready to make your outfits?')).toBeNull()
+  })
+
+  it('hides the wardrobe nudge once there are clothes', async () => {
+    await store.put('garments', garment('t', 'top', 'shirt'))
+    render(<App />)
+    await screen.findByLabelText('Style')
+    await waitFor(() => expect(screen.queryByRole('button', { name: /wardrobe first/ })).toBeNull())
+  })
+
+  it('asks one question for a vague style, then dresses from the answer', async () => {
+    await store.put('garments', garment('t', 'top', 'jumper'))
+    await store.put('garments', garment('b', 'bottom', 'trousers'))
+    routes.brief = () => stream({ type: 'step', text: 'Checking' },
+      { type: 'question', thread: 'th1', question: 'Which vibe?', options: ['goth', 'y2k'] })
+    let answered
+    routes.answer = (o) => { answered = JSON.parse(o.body); return stream({ type: 'brief', brief: BRIEF }) }
+    routes.outfits = () => reply({ outfits: [{ name: 'Night walk', item_ids: ['t', 'b'], why: 'Dark.', missing: '' }] })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.type(await screen.findByLabelText('Style'), 'something nice')
+    await user.click(screen.getByRole('button', { name: 'Go' }))
+    expect(await screen.findByRole('heading', { name: 'Which vibe?' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'goth' }))
+    expect(await screen.findByAltText('Night walk')).toBeInTheDocument()
+    expect(answered).toEqual({ thread: 'th1', style: 'something nice', answer: 'goth', wear: 'both' })
+    expect(screen.queryByRole('heading', { name: 'Which vibe?' })).toBeNull()
+  })
+
+  it('shows errors sent inside the stream', async () => {
+    await store.put('garments', garment('t', 'top', 'shirt'))
+    routes.brief = () => stream({ type: 'error', message: 'Nothing useful came up.' })
+    const user = userEvent.setup()
+    render(<App />)
+    await lookUp(user)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nothing useful came up.')
+  })
+
+  it('keeps a photo whose labelling failed, and can retry it', async () => {
+    routes.tag = () => reply({ detail: 'The AI service is busy.' }, 503)
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
+    await user.upload(screen.getByLabelText('Add clothes'), new File(['x'], 'a.jpg', { type: 'image/jpeg' }))
+    expect(await screen.findByAltText('Not read yet')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('busy')
+
+    routes.tag = () => reply({ is_clothing: true, category: 'top', type: 'jumper', colour: 'black', fabric: '', detail: '', warmth: 'warm' })
+    await user.click(screen.getByRole('button', { name: 'Read 1 again' }))
+    expect(await screen.findByAltText('black jumper')).toBeInTheDocument()
+  })
+
+  it('plans a work week from a template and keeps it on the device', async () => {
+    await store.put('garments', garment('t', 'top', 'shirt'))
+    await store.put('garments', garment('b', 'bottom', 'trousers'))
+    let sent
+    routes.plan = (o) => {
+      sent = JSON.parse(o.body)
+      return reply({ looks: sent.events.map(e => ({ event_id: e.id, item_ids: ['t', 'b'], why: 'Smart.', missing: '' })) })
+    }
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Plan' }))
+    await user.click(screen.getByRole('button', { name: /Work week/ }))
+    await user.type(screen.getByLabelText('Vibe (optional)'), 'old money')
+    await user.click(screen.getByRole('button', { name: 'Dress my week' }))
+
+    expect(await screen.findByRole('button', { name: 'Redo my week' })).toBeInTheDocument()
+    expect(sent.events).toHaveLength(5)
+    expect(sent.events[0]).toMatchObject({ day: 0, start: '09:00', end: '17:00', title: 'Work' })
+    expect(sent.vibe).toBe('old money')
+    expect(Object.keys(sent.garments[0]).sort()).toEqual(['category', 'colour', 'detail', 'fabric', 'id', 'type', 'warmth'])
+    const saved = await store.get('kv', 'plan')
+    expect(Object.keys(saved.looks)).toHaveLength(5)
+
+    // Redoing one event plans around the other four.
+    await user.click(screen.getByRole('button', { name: 'Wed 09:00 Work' }))
+    await user.click(await screen.findByRole('button', { name: 'Redo' }))
+    await waitFor(() => expect(sent.keep).toHaveLength(4))
+  })
+
+  it('adds an event on several days and checks the times', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Plan' }))
+    await user.click(screen.getByRole('button', { name: 'Add on Mon at 18:00' }))
+    await user.type(screen.getByLabelText('What'), 'Leg day')
+    await user.click(screen.getByRole('button', { name: 'Wed' }))
+    await user.click(screen.getByRole('button', { name: 'Fri' }))
+    const end = screen.getByLabelText('To')
+    await user.clear(end)
+    await user.type(end, '17:00')
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('ends before it starts')
+
+    await user.clear(end)
+    await user.type(end, '19:00')
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    for (const day of ['Mon', 'Wed', 'Fri']) {
+      expect(await screen.findByRole('button', { name: `${day} 18:00 Leg day` })).toBeInTheDocument()
+    }
+    expect((await store.get('kv', 'plan')).events).toHaveLength(3)
+  })
+
+  it('round-trips a backup and rejects other files', async () => {
+    await store.put('garments', garment('t', 'top', 'jumper'))
+    const file = await store.exportBackup()
+    const text = await new Promise(done => {
+      const r = new FileReader()
+      r.onload = () => done(r.result)
+      r.readAsText(file)
+    })
+    await store.eraseAll()
+    await store.importBackup(text)
+    const [row] = await store.all('garments')
+    expect(row.type).toBe('jumper')
+    expect([...new Uint8Array(row.image.buf)]).toEqual([1, 2, 3])
+    await expect(store.importBackup('{"app":"other"}')).rejects.toThrow('isn’t a Clothy Buddy backup')
+  })
+})

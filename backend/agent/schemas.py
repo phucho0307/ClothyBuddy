@@ -1,0 +1,190 @@
+"""Typed contracts between the agent's stages. Models fill these; code checks them."""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field, StringConstraints, field_validator
+
+Category = Literal["top", "bottom", "onepiece", "outerwear", "shoes", "accessory"]
+Wear = Literal["men", "women", "both"]   # what the user said they wear, on first launch
+RuleKind = Literal["garment", "colour", "fabric", "silhouette", "accessory", "avoid"]
+
+
+# --- Tagging ---------------------------------------------------------------
+
+class GarmentTags(BaseModel):
+    is_clothing: bool = Field(description="False if the photo has no wearable item")
+    category: Category
+    type: str = Field(description="Specific type, e.g. 'pleated midi skirt'")
+    colour: str
+    fabric: str = Field(description="Best guess, e.g. 'velvet', 'denim'")
+    detail: str = Field(description="Pattern, fit or hardware, under 8 words")
+    warmth: Literal["light", "medium", "warm"]
+
+
+# --- Gate ------------------------------------------------------------------
+
+class GateVerdict(BaseModel):
+    kind: Literal["style", "vague", "nonsense", "unsafe"]
+    style: str = Field(description="For style: the well-known style to research, 1 to 4 lowercase words. Else empty")
+    needs: str = Field(default="", description="For style: the person's own details that change which clothes to pick, "
+                       "under 12 words. Else empty")
+    question: str = Field(description="For vague: one short question under 10 words. Else empty")
+    options: list[str] = Field(description="For vague: 3 likely answers, each a style name of 1 to 3 words. Else empty")
+
+
+# --- Research --------------------------------------------------------------
+
+class Evidence(BaseModel):
+    source: int = Field(description="Source number")
+    quote: str = Field(description="3 to 10 consecutive words copied exactly from that source")
+
+
+class DraftRule(BaseModel):
+    kind: RuleKind
+    text: str = Field(description="2 to 4 words, e.g. 'long velvet coat'")
+    evidence: list[Evidence]
+
+
+class Swatch(BaseModel):
+    name: str
+    hex: str = Field(description="#rrggbb")
+
+
+class DraftBrief(BaseModel):
+    summary: str = Field(description="What the style is right now, one sentence")
+    palette: list[Swatch] = Field(description="3 to 5 colours")
+    rules: list[DraftRule] = Field(description="6 to 10 rules")
+    follow_up_query: str = Field(description="One search that would fill the biggest gap")
+
+
+class Rule(BaseModel):
+    kind: RuleKind
+    text: str = Field(max_length=200)
+    sources: list[int] = []
+
+
+class Source(BaseModel):
+    title: str = Field(max_length=300)
+    url: str = Field(max_length=2000)
+    domain: str = Field(max_length=200)
+
+
+class StyleBrief(BaseModel):
+    style: str = Field(max_length=300)
+    month: str = Field(max_length=20)
+    summary: str = Field(max_length=500)
+    palette: list[Swatch] = Field(max_length=8)
+    rules: list[Rule] = Field(max_length=20)
+    sources: list[Source] = Field(default=[], max_length=20)
+    # The asker's own details from the gate. Per request only: never stored with the shared brief.
+    needs: str = Field(default="", max_length=160)
+    # True only when code found at least MIN_CONFIRMED rules backed by two sites.
+    verified: bool = False
+
+
+class BriefRequest(BaseModel):
+    style: str = Field(min_length=2, max_length=300)
+    wear: Wear = "both"
+
+
+class AnswerRequest(BaseModel):
+    """The user's answer to the gate's question. `style` is what they first typed,
+    so the run can start over if the paused one has expired."""
+    thread: str = Field(max_length=64)
+    style: str = Field(min_length=2, max_length=300)
+    answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    wear: Wear = "both"
+
+
+class FeedbackRequest(BaseModel):
+    """Which rules of a brief the user kept or removed. Public words only."""
+    style: str = Field(min_length=2, max_length=80)
+    kept: list[Annotated[str, Field(max_length=200)]] = Field(default=[], max_length=20)
+    removed: list[Annotated[str, Field(max_length=200)]] = Field(default=[], max_length=20)
+
+
+# --- Composing -------------------------------------------------------------
+
+class Garment(BaseModel):
+    """What the server sees of a wardrobe item: words, never the photo."""
+    @field_validator("type", "colour", "fabric", "detail", mode="before")
+    @classmethod
+    def clip(cls, value, info):
+        """A label the tagger made too long is cut, not a reason to refuse the whole wardrobe."""
+        longest = cls.model_fields[info.field_name].metadata[0].max_length
+        return value[:longest] if isinstance(value, str) else value
+
+    id: str = Field(max_length=40)
+    category: Category
+    type: str = Field(max_length=80)
+    colour: str = Field(max_length=60)
+    fabric: str = Field(default="", max_length=60)
+    detail: str = Field(default="", max_length=120)
+    warmth: Literal["light", "medium", "warm"] = "medium"
+
+
+class ComposeRequest(BaseModel):
+    brief: StyleBrief
+    garments: list[Garment] = Field(max_length=200)
+    context: str = Field(default="", max_length=160)
+    wear: Wear = "both"
+
+
+class Outfit(BaseModel):
+    name: str = Field(description="Plain name, 2 or 3 words")
+    why: str = Field(description="How it meets the needs, then the brief, one sentence under 16 words. "
+                                 "Never mention missing pieces here")
+    item_ids: list[str]
+    missing: str = Field(description="The single piece the user lacks that would help most, 2 to 4 words, or empty")
+
+
+class OutfitSet(BaseModel):
+    outfits: list[Outfit]
+
+
+class LookCheck(BaseModel):
+    outfit: int = Field(description="Outfit number")
+    reason: str = Field(description="How this outfit meets or misses the needs, under 16 words")
+    against: list[str] = Field(description="Ids of pieces worn that work against the needs; empty when none")
+    lacks: list[str] = Field(description="Ids of wardrobe pieces the needs make necessary that it lacks; "
+                                         "empty when none")
+
+
+class NeedsCheck(BaseModel):
+    looks: list[LookCheck] = Field(description="One per outfit")
+
+
+# --- Week plan -------------------------------------------------------------
+
+Clock = Annotated[str, Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")]
+
+
+class PlanEvent(BaseModel):
+    """One slot in the user's week, e.g. Monday 09:00-17:00 "Work"."""
+    id: str = Field(max_length=40)
+    day: int = Field(ge=0, le=6)   # 0 is Monday
+    start: Clock
+    end: Clock
+    title: str = Field(min_length=1, max_length=60)
+    note: str = Field(default="", max_length=160)
+
+
+class PlannedLook(BaseModel):
+    event_id: str
+    item_ids: list[str]
+    why: str = Field(description="Why it suits the event, under 14 words")
+    missing: str = Field(description="The one piece the user lacks that would suit this event best, "
+                         "2 to 4 words, or empty")
+
+
+class PlanSet(BaseModel):
+    looks: list[PlannedLook]
+
+
+class PlanRequest(BaseModel):
+    events: list[PlanEvent] = Field(min_length=1, max_length=28)
+    garments: list[Garment] = Field(max_length=200)
+    # Looks the user is keeping; only the other events are dressed, around them.
+    keep: list[PlannedLook] = Field(default=[], max_length=28)
+    vibe: str = Field(default="", max_length=80)
+    wear: Wear = "both"
