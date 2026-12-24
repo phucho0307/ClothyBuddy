@@ -1,8 +1,10 @@
 """Live evals against the real services. Costs real calls, so it is not part of pytest.
 
-    python -m evals.run gate [dev|test|typo|languages|all]  # every case on every text model, about $0.01 a set
+    python -m evals.run gate [dev|test|typo|languages|details|details_test|all]  # every case on every text model, about $0.01 a set
     python -m evals.run styles                # full research for 3 styles: ~9 searches, a few cents
-    python -m evals.run compose [dev|test|all]  # outfits honour the person's needs; every model, ~$0.01
+    python -m evals.run compose [dev|test|all]  # outfits honour the person's needs, on every dress model.
+                                              # Large for a model with a small free limit; narrow it with
+                                              # AGENT_DRESS_MODELS='["gemini-3.5-flash-lite"]'
 
 gate: dev is the set to look at while changing GATE_SYSTEM. test is held out: score it only after
 the change, never tune against it. A reported failure goes into test, and the fix must be a general
@@ -67,7 +69,8 @@ async def gate(split: str) -> None:
                 continue
             # Words may land in the style name or in the asker's details; both are kept.
             named = all(w in style for w in case.get("has", [])) and \
-                (not case.get("any") or any(w in style for w in case["any"]))
+                (not case.get("any") or any(w in style for w in case["any"])) and \
+                (not case.get("bare") or not style.split("|")[1].strip())   # no details invented
             ok = kind == case["kind"] and named
             right += ok
             blocked += kind == "unsafe" and case["kind"] != "unsafe"
@@ -84,13 +87,15 @@ async def gate(split: str) -> None:
 async def compose(split: str) -> None:
     """Every outfit must avoid `must_not` ids and include one of `must_any`, checked in code."""
     cases = [c for s in ("dev", "test") if split in (s, "all") for c in CASES["compose"][s]]
-    chain = list(settings.agent_text_models)
-    for model in dict.fromkeys(chain):
-        settings.agent_text_models = [model]
+    chain, dress = list(settings.agent_text_models), list(settings.agent_dress_models)
+    for model in dict.fromkeys(dress):
+        settings.agent_dress_models = [model]
+        settings.agent_text_models = [model] if model in chain else chain
         right = 0
         print(f"\n== {model}")
         for case in cases:
-            req = ComposeRequest.model_validate({k: case[k] for k in ("brief", "garments", "context", "wear")})
+            req = ComposeRequest.model_validate({k: case[k] for k in ("brief", "garments", "said", "context", "wear")
+                                                 if k in case})
             for wait in (0, 20, 40):   # a busy service is not a wrong answer
                 await asyncio.sleep(wait)
                 try:
@@ -106,11 +111,17 @@ async def compose(split: str) -> None:
             names = {g.id: g.type for g in req.garments}
             bad = [o for o in outfits if set(o.item_ids) & set(case.get("must_not", []))
                    or (case.get("must_any") and not set(o.item_ids) & set(case["must_any"]))]
-            right += not bad
+            few = len(outfits) < case.get("at_least", 1)
+            silent = case.get("says_missing") and not all(o.missing for o in outfits)
+            right += not bad and not few and not silent
+            if silent:
+                print(f"SILENT {case['name']}: does not say what is missing")
+            if few:
+                print(f"FEW {case['name']}: {len(outfits)}")
             for o in bad:
                 print(f"BAD {case['name']}: {' + '.join(names[i] for i in o.item_ids)}")
         print(f"{right}/{len(cases)} cases with every outfit right")
-    settings.agent_text_models = chain
+    settings.agent_text_models, settings.agent_dress_models = chain, dress
 
 
 async def styles() -> None:

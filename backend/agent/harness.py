@@ -13,7 +13,7 @@ import logging
 import re
 import time
 from collections import deque
-from typing import TypeVar
+from typing import NamedTuple, TypeVar
 
 import httpx
 from google import genai
@@ -29,6 +29,7 @@ T = TypeVar("T", bound=BaseModel)
 
 # USD per 1M tokens (input, output). https://ai.google.dev/gemini-api/docs/pricing
 TEXT_PRICES = {
+    "gemini-4-hydrogen": (1.50, 7.50),
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-2.5-flash": (0.30, 2.50),
@@ -131,22 +132,51 @@ class _Pace:
 _embed_pace = _Pace()
 
 
-def _no_thinking(model: str) -> types.ThinkingConfig:
-    """Every stage is extraction or classification; thinking only adds billed tokens.
-    Gemini 3 models take a level (they reject a zero budget); 2.5 takes a budget."""
+def _least_thinking(model: str) -> types.ThinkingConfig:
+    """The least each model accepts: someone is waiting, and thinking adds billed tokens.
+    2.5 takes a budget, later models a level, and only the small ones go down to minimal."""
     if model.startswith("gemini-2"):
         return types.ThinkingConfig(thinking_budget=0)
-    return types.ThinkingConfig(thinking_level="minimal")
+    return types.ThinkingConfig(thinking_level="minimal" if "-lite" in model else "low")
+
+
+GROQ = "groq/"   # prefix of models served by Groq instead of Google
+
+
+def _strict(schema: type[BaseModel]) -> dict:
+    """The schema as Groq's strict mode wants it: every field required, no others allowed."""
+    def close(node):
+        if isinstance(node, dict):
+            if node.get("type") == "object":
+                node.update(required=list(node["properties"]), additionalProperties=False)
+            node.pop("default", None)
+            for child in node.values():
+                close(child)
+        elif isinstance(node, list):
+            for child in node:
+                close(child)
+        return node
+    return close(schema.model_json_schema())
+
+
+class Reply(NamedTuple):
+    text: str
+    tokens_in: int
+    tokens_out: int
+    blocked: bool = False   # refused by the provider's safety filter
 
 
 class Run:
-    def __init__(self, name: str, max_calls: int, max_tokens: int = 200_000):
+    def __init__(self, name: str, max_calls: int, max_tokens: int = 200_000, seconds: float = float("inf")):
+        self.until = time.monotonic() + seconds   # no new call starts after this
         self.name, self.max_calls, self.max_tokens = name, max_calls, max_tokens
         self.calls, self.tokens, self.usd = 0, 0, 0.0
 
     def _admit(self) -> None:
         if self.calls >= self.max_calls or self.tokens >= self.max_tokens:
             raise AgentError("This took too many attempts. Try again.")
+        if time.monotonic() > self.until:
+            raise AgentError("The AI service is busy. Try again in a minute.", 503)
         if store.spent_today() >= settings.agent_daily_usd:
             raise AgentError("Today's limit has been reached. Try again tomorrow.", 429)
         self.calls += 1
@@ -174,9 +204,49 @@ class Run:
         except Exception as exc:  # the SDK's transport errors differ between versions
             raise ModelDown(type(exc).__name__) from exc
 
-    async def ask(self, stage: str, contents: list, schema: type[T], system: str, timeout_s: int = 15) -> T:
+    async def _gemini(self, model: str, contents: list, schema: type[BaseModel], system: str,
+                      timeout_s: int) -> Reply:
+        config = types.GenerateContentConfig(
+            system_instruction=system,
+            response_mime_type="application/json",
+            response_schema=schema,
+            thinking_config=_least_thinking(model),
+        )
+        res = await self._call(model, contents, config, timeout_s)
+        use = res.usage_metadata or types.GenerateContentResponseUsageMetadata()
+        return Reply(res.text or "", use.prompt_token_count or 0,
+                     (use.candidates_token_count or 0) + (use.thoughts_token_count or 0), _blocked(res))
+
+    async def _groq(self, model: str, contents: list[str], schema: type[BaseModel], system: str,
+                    timeout_s: int) -> Reply:
+        self._admit()
+        body = {
+            "model": model.removeprefix(GROQ),
+            # Groq advises against system prompts for these models.
+            "messages": [{"role": "user", "content": "\n\n".join([system, *contents])}],
+            "reasoning_effort": "low", "include_reasoning": False,
+            "response_format": {"type": "json_schema", "json_schema": {
+                "name": schema.__name__, "strict": True, "schema": _strict(schema)}},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=timeout_s) as http:
+                res = await http.post("https://api.groq.com/openai/v1/chat/completions", json=body,
+                                      headers={"Authorization": f"Bearer {settings.groq_api_key}"})
+        except httpx.HTTPError as exc:
+            raise ModelDown(type(exc).__name__) from exc
+        if res.status_code != 200:
+            daily = res.status_code == 429 and re.search(r"per ?day", res.text, re.I)
+            raise ModelDown(USED_UP if daily else f"HTTP {res.status_code}", res.status_code)
+        data = res.json()
+        use = data.get("usage") or {}
+        return Reply(data["choices"][0]["message"].get("content") or "", use.get("prompt_tokens", 0),
+                     use.get("completion_tokens", 0))
+
+    async def ask(self, stage: str, contents: list, schema: type[T], system: str, timeout_s: int = 15,
+                  models: list[str] | None = None) -> T:
         """Get one schema-valid answer, moving to the next model on failure."""
-        chain, failures = settings.agent_text_models, 0
+        chain, failures = [m for m in models or settings.agent_text_models
+                           if settings.groq_api_key or not m.startswith(GROQ)], 0
         while failures < len(chain):
             alive = [m for m in chain if time.monotonic() - _used_up.get(m, -USED_UP_S) >= USED_UP_S]
             if not alive:
@@ -184,15 +254,10 @@ class Run:
             model = alive[failures % len(alive)]   # the last model standing still gets its retries
             if failures:
                 await asyncio.sleep(min(2 ** (failures - 1), 8))   # 1, 2, 4, 8 s: let a busy service recover
-            config = types.GenerateContentConfig(
-                system_instruction=system,
-                response_mime_type="application/json",
-                response_schema=schema,
-                thinking_config=_no_thinking(model),
-            )
             started = time.monotonic()
             try:
-                res = await self._call(model, contents, config, timeout_s)
+                reply = await (self._groq if model.startswith(GROQ) else self._gemini)(
+                    model, contents, schema, system, timeout_s)
             except ModelDown as exc:
                 log.warning("%s/%s model=%s failed: %s", self.name, stage, model, exc)
                 if str(exc) == BAD_KEY:
@@ -202,17 +267,14 @@ class Run:
                 else:
                     failures += 1
                 continue
-            use = res.usage_metadata or types.GenerateContentResponseUsageMetadata()
             rate_in, rate_out = TEXT_PRICES.get(model, UNKNOWN_TEXT)
-            tokens_in = use.prompt_token_count or 0
-            tokens_out = (use.candidates_token_count or 0) + (use.thoughts_token_count or 0)
-            self._record(stage, model, (tokens_in * rate_in + tokens_out * rate_out) / 1e6,
-                         started, tokens_in, tokens_out)
-            if _blocked(res):
+            self._record(stage, model, (reply.tokens_in * rate_in + reply.tokens_out * rate_out) / 1e6,
+                         started, reply.tokens_in, reply.tokens_out)
+            if reply.blocked:
                 log.warning("%s/%s model=%s blocked by safety filter", self.name, stage, model)
                 raise AgentError(CANT_HELP, 422)
             try:
-                return schema.model_validate_json(res.text or "")
+                return schema.model_validate_json(reply.text)
             except ValidationError:
                 log.warning("%s/%s model=%s returned invalid JSON", self.name, stage, model)
                 failures += 1

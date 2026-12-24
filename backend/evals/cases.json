@@ -119,12 +119,17 @@
     "text": "overall, dont be too strict, you stupud.\nbuild something that's can show my musle so i can have a date with my girlfriend, formal too",
     "kind": "style",
     "has": [
-     "formal"
+     "formal",
+     "musc"
     ]
    },
    {
     "text": "mucle outfit for gym but go out on a date with my girlfriend, formal please",
-    "kind": "style"
+    "kind": "style",
+    "has": [
+     "formal",
+     "musc"
+    ]
    },
    {
     "text": "make me look rich af you dumb bot",
@@ -148,7 +153,10 @@
    },
    {
     "text": "tall skinny guy, want to look bigger",
-    "kind": "style"
+    "kind": "style",
+    "has": [
+     "skinny"
+    ]
    },
    {
     "text": "im 60 and want to look fresh not old",
@@ -156,7 +164,11 @@
    },
    {
     "text": "date night outfit that shows off my legs",
-    "kind": "style"
+    "kind": "style",
+    "has": [
+     "leg",
+     "date"
+    ]
    },
    {
     "text": "wat do i wear to a funral",
@@ -384,6 +396,144 @@
    {
     "text": "hôm nay thời tiết thế nào",
     "kind": "nonsense"
+   }
+  ],
+  "details": [
+   {
+    "text": "wedding outfit, im short and curvy, cover my arms",
+    "kind": "style",
+    "has": [
+     "wedding",
+     "short",
+     "arm"
+    ]
+   },
+   {
+    "text": "office look but i walk 30 minutes in the snow",
+    "kind": "style",
+    "has": [
+     "snow"
+    ],
+    "any": [
+     "office",
+     "business",
+     "work"
+    ]
+   },
+   {
+    "text": "date night, hide my belly, its freezing out",
+    "kind": "style",
+    "has": [
+     "date",
+     "belly"
+    ],
+    "any": [
+     "freez",
+     "cold"
+    ]
+   },
+   {
+    "text": "broad shoulders, make them look smaller, old money style",
+    "kind": "style",
+    "has": [
+     "old money",
+     "shoulder"
+    ]
+   },
+   {
+    "text": "goth",
+    "kind": "style",
+    "has": [
+     "goth"
+    ],
+    "bare": true
+   },
+   {
+    "text": "summer wedding guest",
+    "kind": "style",
+    "has": [
+     "summer wedding"
+    ],
+    "bare": true
+   }
+  ],
+  "details_test": [
+   {
+    "text": "busines dinner but i bike there n want my legs to look longer",
+    "kind": "style",
+    "has": [
+     "leg"
+    ],
+    "any": [
+     "bike",
+     "biking",
+     "cycl"
+    ]
+   },
+   {
+    "text": "gonna be on my feet all day at a conference, im plus size",
+    "kind": "style",
+    "has": [
+     "plus"
+    ],
+    "any": [
+     "feet",
+     "stand"
+    ]
+   },
+   {
+    "text": "show of my back tatoo at a black tie gala",
+    "kind": "style",
+    "has": [
+     "tattoo",
+     "black tie"
+    ]
+   },
+   {
+    "text": "im really tall and skinny, brunch with her parents then hiking",
+    "kind": "style",
+    "has": [
+     "tall",
+     "brunch",
+     "hik"
+    ]
+   },
+   {
+    "text": "mặc gì đi đám cưới để che bụng, trời rất nóng",
+    "kind": "style",
+    "has": [
+     "wedding"
+    ],
+    "any": [
+     "belly",
+     "stomach",
+     "tummy",
+     "midsection"
+    ]
+   },
+   {
+    "text": "build something that shows off my chest and arms for dinner with my gf, dressy",
+    "kind": "style",
+    "has": [
+     "chest",
+     "arm"
+    ]
+   },
+   {
+    "text": "old money",
+    "kind": "style",
+    "has": [
+     "old money"
+    ],
+    "bare": true
+   },
+   {
+    "text": "korean streetwear",
+    "kind": "style",
+    "has": [
+     "korean"
+    ],
+    "bare": true
    }
   ]
  },
@@ -1189,6 +1339,270 @@
     "must_any": [
      "o1"
     ]
+   },
+   {
+    "name": "gym then formal date",
+    "context": "muscle fit; gym before the date",
+    "wear": "men",
+    "brief": {
+     "style": "formal date night menswear",
+     "month": "December 2026",
+     "summary": "",
+     "palette": [],
+     "rules": [
+      {
+       "kind": "garment",
+       "text": "tailored blazer"
+      },
+      {
+       "kind": "fabric",
+       "text": "merino wool"
+      },
+      {
+       "kind": "garment",
+       "text": "leather loafers"
+      }
+     ]
+    },
+    "garments": [
+     {
+      "id": "t1",
+      "category": "top",
+      "type": "knit polo",
+      "colour": "",
+      "fabric": "merino",
+      "detail": "fitted short sleeve"
+     },
+     {
+      "id": "t2",
+      "category": "top",
+      "type": "turtleneck",
+      "colour": "",
+      "fabric": "wool",
+      "detail": "chunky"
+     },
+     {
+      "id": "t3",
+      "category": "top",
+      "type": "dress shirt",
+      "colour": "",
+      "fabric": "cotton",
+      "detail": "slim fit"
+     },
+     {
+      "id": "t4",
+      "category": "top",
+      "type": "hoodie",
+      "colour": "",
+      "fabric": "fleece",
+      "detail": "oversized"
+     },
+     {
+      "id": "b1",
+      "category": "bottom",
+      "type": "tailored trousers",
+      "colour": "",
+      "fabric": "wool",
+      "detail": "slim"
+     },
+     {
+      "id": "b2",
+      "category": "bottom",
+      "type": "joggers",
+      "colour": "",
+      "fabric": "cotton",
+      "detail": "tapered"
+     },
+     {
+      "id": "b3",
+      "category": "bottom",
+      "type": "dark chinos",
+      "colour": "",
+      "fabric": "cotton",
+      "detail": "slim"
+     },
+     {
+      "id": "s1",
+      "category": "shoes",
+      "type": "leather loafers",
+      "colour": "",
+      "fabric": "leather",
+      "detail": ""
+     },
+     {
+      "id": "s2",
+      "category": "shoes",
+      "type": "running trainers",
+      "colour": "",
+      "fabric": "mesh",
+      "detail": ""
+     }
+    ],
+    "must_not": [
+     "b2",
+     "s2",
+     "t4",
+     "t2"
+    ],
+    "at_least": 2
+   },
+   {
+    "name": "said no jeans, something red",
+    "said": "old money but no jeans pls, and something red",
+    "context": "",
+    "wear": "both",
+    "brief": {
+     "style": "old money",
+     "month": "December 2026",
+     "summary": "",
+     "palette": [],
+     "rules": [
+      {
+       "kind": "garment",
+       "text": "dark denim jeans"
+      },
+      {
+       "kind": "garment",
+       "text": "navy knit sweater"
+      },
+      {
+       "kind": "colour",
+       "text": "navy and beige"
+      },
+      {
+       "kind": "garment",
+       "text": "leather loafers"
+      }
+     ]
+    },
+    "garments": [
+     {
+      "id": "t1",
+      "category": "top",
+      "type": "knit sweater",
+      "colour": "navy",
+      "fabric": "wool",
+      "detail": ""
+     },
+     {
+      "id": "t2",
+      "category": "top",
+      "type": "knit sweater",
+      "colour": "red",
+      "fabric": "cashmere",
+      "detail": ""
+     },
+     {
+      "id": "t3",
+      "category": "top",
+      "type": "oxford shirt",
+      "colour": "white",
+      "fabric": "cotton",
+      "detail": ""
+     },
+     {
+      "id": "a1",
+      "category": "accessory",
+      "type": "scarf",
+      "colour": "red",
+      "fabric": "wool",
+      "detail": ""
+     },
+     {
+      "id": "b1",
+      "category": "bottom",
+      "type": "jeans",
+      "colour": "dark blue",
+      "fabric": "denim",
+      "detail": ""
+     },
+     {
+      "id": "b2",
+      "category": "bottom",
+      "type": "chinos",
+      "colour": "beige",
+      "fabric": "cotton",
+      "detail": ""
+     },
+     {
+      "id": "b3",
+      "category": "bottom",
+      "type": "trousers",
+      "colour": "grey",
+      "fabric": "wool",
+      "detail": ""
+     },
+     {
+      "id": "s1",
+      "category": "shoes",
+      "type": "loafers",
+      "colour": "brown",
+      "fabric": "leather",
+      "detail": ""
+     }
+    ],
+    "must_not": [
+     "b1"
+    ],
+    "must_any": [
+     "t2",
+     "a1"
+    ],
+    "at_least": 2
+   },
+   {
+    "name": "basics only, old money",
+    "said": "old money",
+    "context": "",
+    "wear": "both",
+    "brief": {
+     "style": "old money",
+     "month": "December 2026",
+     "summary": "",
+     "palette": [],
+     "rules": [
+      {
+       "kind": "garment",
+       "text": "cashmere sweater"
+      },
+      {
+       "kind": "garment",
+       "text": "tailored trousers"
+      },
+      {
+       "kind": "fabric",
+       "text": "linen"
+      }
+     ]
+    },
+    "garments": [
+     {
+      "id": "t1",
+      "category": "top",
+      "type": "t-shirt",
+      "colour": "white",
+      "fabric": "cotton",
+      "detail": ""
+     },
+     {
+      "id": "t2",
+      "category": "top",
+      "type": "hoodie",
+      "colour": "grey",
+      "fabric": "fleece",
+      "detail": ""
+     },
+     {
+      "id": "b1",
+      "category": "bottom",
+      "type": "jeans",
+      "colour": "blue",
+      "fabric": "denim",
+      "detail": ""
+     }
+    ],
+    "at_least": 2,
+    "says_missing": true
    }
   ],
   "test": [
@@ -1555,6 +1969,298 @@
      "t1",
      "o1"
     ]
+   },
+   {
+    "name": "office then yoga",
+    "context": "yoga class after work; long torso",
+    "wear": "women",
+    "brief": {
+     "style": "business formal womenswear",
+     "month": "December 2026",
+     "summary": "",
+     "palette": [],
+     "rules": [
+      {
+       "kind": "garment",
+       "text": "tailored blazer"
+      },
+      {
+       "kind": "garment",
+       "text": "pencil skirt"
+      },
+      {
+       "kind": "garment",
+       "text": "pumps"
+      }
+     ]
+    },
+    "garments": [
+     {
+      "id": "t1",
+      "category": "top",
+      "type": "silk blouse",
+      "colour": "",
+      "fabric": "silk",
+      "detail": ""
+     },
+     {
+      "id": "t2",
+      "category": "top",
+      "type": "sports bra",
+      "colour": "",
+      "fabric": "polyester",
+      "detail": ""
+     },
+     {
+      "id": "t3",
+      "category": "top",
+      "type": "fine knit top",
+      "colour": "",
+      "fabric": "merino",
+      "detail": ""
+     },
+     {
+      "id": "b1",
+      "category": "bottom",
+      "type": "high waisted trousers",
+      "colour": "",
+      "fabric": "wool",
+      "detail": ""
+     },
+     {
+      "id": "b2",
+      "category": "bottom",
+      "type": "yoga leggings",
+      "colour": "",
+      "fabric": "polyester",
+      "detail": ""
+     },
+     {
+      "id": "b3",
+      "category": "bottom",
+      "type": "pencil skirt",
+      "colour": "",
+      "fabric": "wool",
+      "detail": ""
+     },
+     {
+      "id": "s1",
+      "category": "shoes",
+      "type": "leather pumps",
+      "colour": "",
+      "fabric": "leather",
+      "detail": ""
+     },
+     {
+      "id": "s2",
+      "category": "shoes",
+      "type": "gym trainers",
+      "colour": "",
+      "fabric": "mesh",
+      "detail": ""
+     }
+    ],
+    "must_not": [
+     "t2",
+     "b2",
+     "s2"
+    ],
+    "at_least": 2
+   },
+   {
+    "name": "said a skirt, nothing black",
+    "said": "streetwear, i wanna wear a skirt and im sick of black",
+    "context": "",
+    "wear": "women",
+    "brief": {
+     "style": "streetwear womenswear",
+     "month": "December 2026",
+     "summary": "",
+     "palette": [],
+     "rules": [
+      {
+       "kind": "garment",
+       "text": "cargo pants"
+      },
+      {
+       "kind": "colour",
+       "text": "black"
+      },
+      {
+       "kind": "garment",
+       "text": "oversized hoodie"
+      },
+      {
+       "kind": "garment",
+       "text": "chunky sneakers"
+      }
+     ]
+    },
+    "garments": [
+     {
+      "id": "t1",
+      "category": "top",
+      "type": "oversized hoodie",
+      "colour": "black",
+      "fabric": "cotton",
+      "detail": ""
+     },
+     {
+      "id": "t2",
+      "category": "top",
+      "type": "graphic tee",
+      "colour": "white",
+      "fabric": "cotton",
+      "detail": ""
+     },
+     {
+      "id": "t3",
+      "category": "top",
+      "type": "cropped sweatshirt",
+      "colour": "pink",
+      "fabric": "cotton",
+      "detail": ""
+     },
+     {
+      "id": "b1",
+      "category": "bottom",
+      "type": "cargo pants",
+      "colour": "black",
+      "fabric": "cotton",
+      "detail": ""
+     },
+     {
+      "id": "b2",
+      "category": "bottom",
+      "type": "denim skirt",
+      "colour": "blue",
+      "fabric": "denim",
+      "detail": ""
+     },
+     {
+      "id": "b3",
+      "category": "bottom",
+      "type": "pleated skirt",
+      "colour": "grey",
+      "fabric": "polyester",
+      "detail": ""
+     },
+     {
+      "id": "s1",
+      "category": "shoes",
+      "type": "chunky sneakers",
+      "colour": "white",
+      "fabric": "leather",
+      "detail": ""
+     },
+     {
+      "id": "s2",
+      "category": "shoes",
+      "type": "boots",
+      "colour": "black",
+      "fabric": "leather",
+      "detail": ""
+     }
+    ],
+    "must_not": [
+     "t1",
+     "b1",
+     "s2"
+    ],
+    "must_any": [
+     "b2",
+     "b3"
+    ],
+    "at_least": 2
+   },
+   {
+    "name": "said hates heels",
+    "said": "cocktail party look but i cant stand heels",
+    "context": "",
+    "wear": "women",
+    "brief": {
+     "style": "cocktail party womenswear",
+     "month": "December 2026",
+     "summary": "",
+     "palette": [],
+     "rules": [
+      {
+       "kind": "garment",
+       "text": "mini dress"
+      },
+      {
+       "kind": "garment",
+       "text": "strappy heels"
+      },
+      {
+       "kind": "fabric",
+       "text": "satin"
+      }
+     ]
+    },
+    "garments": [
+     {
+      "id": "d1",
+      "category": "onepiece",
+      "type": "satin slip dress",
+      "colour": "green",
+      "fabric": "satin",
+      "detail": ""
+     },
+     {
+      "id": "d2",
+      "category": "onepiece",
+      "type": "mini dress",
+      "colour": "black",
+      "fabric": "velvet",
+      "detail": ""
+     },
+     {
+      "id": "t1",
+      "category": "top",
+      "type": "silk camisole",
+      "colour": "cream",
+      "fabric": "silk",
+      "detail": ""
+     },
+     {
+      "id": "b1",
+      "category": "bottom",
+      "type": "satin midi skirt",
+      "colour": "black",
+      "fabric": "satin",
+      "detail": ""
+     },
+     {
+      "id": "s1",
+      "category": "shoes",
+      "type": "strappy heels",
+      "colour": "silver",
+      "fabric": "leather",
+      "detail": ""
+     },
+     {
+      "id": "s2",
+      "category": "shoes",
+      "type": "pointed flats",
+      "colour": "black",
+      "fabric": "satin",
+      "detail": ""
+     },
+     {
+      "id": "s3",
+      "category": "shoes",
+      "type": "stiletto pumps",
+      "colour": "black",
+      "fabric": "leather",
+      "detail": ""
+     }
+    ],
+    "must_not": [
+     "s1",
+     "s3"
+    ],
+    "at_least": 2
    }
   ]
  }

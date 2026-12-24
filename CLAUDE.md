@@ -26,7 +26,7 @@ npm test
 
 ## Configuration
 
-`backend/.env`: `GEMINI_API_KEY` (required to do anything), `TAVILY_API_KEY` (web search; required to research a new style, the agent never guesses), `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (free pictures with FLUX.2 klein 4B, about 18 a day; FLUX.2 dev is sharper but uses the free daily allowance after about 4; without them Gemini draws, which needs billing), `AGENT_DAILY_USD`. All settings go through `backend/config.py`.
+`backend/.env`: `GEMINI_API_KEY` (required to do anything), `TAVILY_API_KEY` (web search; required to research a new style, the agent never guesses), `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` (free pictures with FLUX.2 klein 4B, about 18 a day; FLUX.2 dev is sharper but uses the free daily allowance after about 4; without them Gemini draws, which needs billing), `GROQ_API_KEY` (optional second model for picking outfits), `AGENT_DAILY_USD`. All settings go through `backend/config.py`.
 
 ## Architecture
 

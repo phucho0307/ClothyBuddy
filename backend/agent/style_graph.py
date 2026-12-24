@@ -87,12 +87,12 @@ async def gate(state: State, runtime: Runtime[Ctx]) -> Command:
         return Command(goto="lookup", update={"style": state["picked"], "needs": ""})
     if verdict.kind == "style":
         return Command(goto="lookup", update={"style": verdict.style, "needs": verdict.needs})
-    if verdict.kind == "vague" and not state.get("asked"):
-        return Command(goto="clarify", update={"question": verdict.question, "options": verdict.options})
-    if verdict.kind == "vague":
-        raise AgentError("Still not sure which style. Try a name like goth or old money.", 422)
     if verdict.kind == "unsafe":
         raise AgentError(CANT_HELP, 422)
+    if not state.get("asked"):   # vague, or not understood: ask before turning anyone away
+        return Command(goto="clarify", update={"question": verdict.question, "options": verdict.options})
+    if verdict.kind == "vague":   # "anything", "you pick": then pick the likeliest
+        return Command(goto="lookup", update={"style": store.norm(verdict.options[0]), "needs": verdict.needs})
     raise AgentError(stages.NOT_A_STYLE, 422)
 
 

@@ -23,7 +23,7 @@ def play(monkeypatch, script):
     """`script` maps a stage to a function returning its answer or an error. Counts calls."""
     calls = []
 
-    async def ask(self, stage, contents, schema, system, timeout_s=15):
+    async def ask(self, stage, contents, schema, system, timeout_s=15, models=None):
         calls.append(stage)
         out = script(stage)
         if isinstance(out, Exception):
@@ -37,7 +37,7 @@ def play(monkeypatch, script):
 # --- Style graph -----------------------------------------------------------
 
 def said(kind, style="", needs="", question="", options=()):
-    return GateVerdict(kind=kind, style=style, needs=needs, question=question, options=list(options))
+    return GateVerdict(kind=kind, style=style, show="", hide="", body=needs, plans="", question=question, options=list(options))
 
 
 # Mostly sensible answers, so runs get deep into the loop; the rest is anything the schema allows.
@@ -103,6 +103,7 @@ def test_style_loop_always_ends_well(data):
         typed = data.draw(st.sampled_from(["goth", "something nice", "90s", "sooooo cute"]), label="typed")
         got = drive(style_graph.run(typed))
         questions = [e for e in got if e["type"] == "question"]
+        assert questions or got[-1].get("message") != stages.NOT_A_STYLE, "turned away without a question"
         if questions:
             reply = data.draw(st.sampled_from([*questions[0]["options"], "no idea", " "]), label="reply")
             assert questions[0]["question"] and len(questions[0]["options"]) >= 2
@@ -129,15 +130,18 @@ ids = st.sampled_from([*(f"g{n}" for n in range(9)), "ghost"])
 answers = st.lists(st.lists(ids, max_size=5), max_size=4).map(lambda looks: OutfitSet.model_validate(
     {"outfits": [{"name": "L", "why": "", "missing": "", "item_ids": i} for i in looks]}))
 checks = st.lists(st.fixed_dictionaries({"outfit": st.integers(-1, 6), "reason": st.just("r"),
+                                         "covers": st.lists(ids, max_size=2),
                                          "against": st.lists(ids, max_size=2), "lacks": st.lists(ids, max_size=2)}),
-                  max_size=4).map(lambda looks: NeedsCheck.model_validate({"looks": looks}))
+                  max_size=4).flatmap(lambda looks: st.booleans().map(
+                      lambda cold: NeedsCheck.model_validate({"cold": cold, "looks": looks})))
 
 
 @many
-@given(garments=wardrobes, needs=st.sampled_from(["", "show my arms"]), data=st.data())
-def test_dress_loop_never_loses_a_good_outfit(garments, needs, data):
+@given(garments=wardrobes, needs=st.sampled_from(["", "show my arms"]), said=st.sampled_from(["", "goth, no jeans"]),
+       data=st.data())
+def test_dress_loop_never_loses_a_good_outfit(garments, needs, said, data):
     with pytest.MonkeyPatch.context() as mp:
-        req = ComposeRequest.model_validate({"brief": BRIEF, "garments": garments, "context": needs})
+        req = ComposeRequest.model_validate({"brief": BRIEF, "garments": garments, "context": needs, "said": said})
         first = []
 
         def script(stage):

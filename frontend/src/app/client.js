@@ -70,8 +70,9 @@ export function sendFeedback(style, kept, removed) {
 const words = (garments) => garments.map(({ id, category, type, colour, fabric, detail, warmth }) =>
   ({ id, category, type, colour, fabric, detail, warmth }))
 
-export async function composeOutfits(brief, garments, context, wear) {
-  const res = await send('/outfits', json({ brief, garments: words(garments), context, wear }))
+// `said` is the request as typed: the brief alone would lose wishes like "no jeans".
+export async function composeOutfits(brief, garments, context, wear, said) {
+  const res = await send('/outfits', json({ brief, garments: words(garments), context, wear, said }))
   return (await res.json()).outfits
 }
 

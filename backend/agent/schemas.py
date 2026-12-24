@@ -25,11 +25,24 @@ class GarmentTags(BaseModel):
 
 class GateVerdict(BaseModel):
     kind: Literal["style", "vague", "nonsense", "unsafe"]
+    # Separate fields, all always answered: in one free-text field, one detail crowded out another,
+    # and "muscles" alone didn't say whether to show or hide them.
+    show: str = Field(description="Part or quality of their body the clothes should show off, under 6 words, spelled "
+                                  "correctly. Wanting clothes for a physique means showing it. Empty if none")
+    hide: str = Field(description="Part of their body the clothes should cover or play down, under 6 words. "
+                                  "Empty if none")
+    body: str = Field(description="Anything else they said about their body, size, age or fit, under 8 words. "
+                                  "Empty if nothing, or already in show or hide. Never what a WEARS line says")
+    plans: str = Field(description="Weather, activities or other plans the clothes must also work for, besides the "
+                                   "main occasion. Under 10 words. Empty if they said nothing")
     style: str = Field(description="For style: the well-known style to research, 1 to 4 lowercase words. Else empty")
-    needs: str = Field(default="", description="For style: the person's own details that change which clothes to pick, "
-                       "under 12 words. Else empty")
     question: str = Field(description="For vague: one short question under 10 words. Else empty")
     options: list[str] = Field(description="For vague: 3 likely answers, each a style name of 1 to 3 words. Else empty")
+
+    @property
+    def needs(self) -> str:
+        parts = (self.show and f"show {self.show}", self.hide and f"hide {self.hide}", self.body, self.plans)
+        return "; ".join(part for part in parts if part)
 
 
 # --- Research --------------------------------------------------------------
@@ -77,7 +90,7 @@ class StyleBrief(BaseModel):
     rules: list[Rule] = Field(max_length=20)
     sources: list[Source] = Field(default=[], max_length=20)
     # The asker's own details from the gate. Per request only: never stored with the shared brief.
-    needs: str = Field(default="", max_length=160)
+    needs: str = Field(default="", max_length=240)
     # True only when code found at least MIN_CONFIRMED rules backed by two sites.
     verified: bool = False
 
@@ -125,8 +138,10 @@ class Garment(BaseModel):
 
 class ComposeRequest(BaseModel):
     brief: StyleBrief
+    # The request in the user's own words. Only outfit building sees it; never searched or stored.
+    said: str = Field(default="", max_length=400)
     garments: list[Garment] = Field(max_length=200)
-    context: str = Field(default="", max_length=160)
+    context: str = Field(default="", max_length=240)
     wear: Wear = "both"
 
 
@@ -144,13 +159,19 @@ class OutfitSet(BaseModel):
 
 class LookCheck(BaseModel):
     outfit: int = Field(description="Outfit number")
-    reason: str = Field(description="How this outfit meets or misses the needs, under 16 words")
+    # Asked on its own: inside `against`, coats over what they want to show kept slipping through.
+    covers: list[str] = Field(default=[], description="Ids of pieces worn, coats included, that hide what they "
+                              "want to show. Empty when they want nothing shown")
+    reason: str = Field(description="How this outfit meets or misses the needs, said to the person (\"you\"), "
+                                    "under 16 words")
     against: list[str] = Field(description="Ids of pieces worn that work against the needs; empty when none")
     lacks: list[str] = Field(description="Ids of wardrobe pieces the needs make necessary that it lacks; "
                                          "empty when none")
 
 
 class NeedsCheck(BaseModel):
+    cold: bool = Field(default=False, description="Whether SAID, NEEDS or the occasion mention cold, freezing, "
+                                                  "snow, rain or winter")
     looks: list[LookCheck] = Field(description="One per outfit")
 
 

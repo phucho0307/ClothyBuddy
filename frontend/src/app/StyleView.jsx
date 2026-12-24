@@ -13,6 +13,7 @@ export default function StyleView({ garments, person, wear, reload, goToWardrobe
   const [brief, setBrief] = useState(null)
   const [question, setQuestion] = useState(null)   // { question, options, thread, typed }
   const [reply, setReply] = useState('')
+  const [said, setSaid] = useState('')   // the request in the user's own words, answer included
   const [skipped, setSkipped] = useState(new Set())
   const [context, setContext] = useState('')
   const [filled, setFilled] = useState('')   // what the agent put in "Where to?", as opposed to the user
@@ -46,26 +47,27 @@ export default function StyleView({ garments, person, wear, reload, goToWardrobe
     setStep('Checking')
     setQuestion(null)
     setReply('')
-    await handle(await answerQuestion(asked.thread, asked.typed, text.trim(), wear, setStep), asked.typed)
+    await handle(await answerQuestion(asked.thread, asked.typed, text.trim(), wear, setStep), asked.typed, `${asked.typed}. ${text.trim()}`)
   })
 
   // The agent either asks one question or returns a brief to dress from.
-  const handle = async (result, typed) => {
+  const handle = async (result, typed, words = typed) => {
     if (result.question) return setQuestion({ ...result.question, typed })
     // Personal details the agent split off (fit, body, plans) fill "Where to?" for the outfits.
     // What it filled in for the last search doesn't carry over to this one; the user's own words do.
     const where = result.brief.needs || (context === filled ? '' : context.trim())
     setContext(where)
     setFilled(where)
+    setSaid(words)
     setBrief(result.brief)
-    if (ready.length) await dress(result.brief, where)
+    if (ready.length) await dress(result.brief, where, words)
   }
 
   // Picks the outfits, then draws them all at once. Pictures arrive one by one.
-  const dress = async (wanted, where = context.trim()) => {
+  const dress = async (wanted, where = context.trim(), words = said) => {
     setBusy('compose')
     setOutfits([])
-    const made = await composeOutfits(wanted, ready, where, wear)
+    const made = await composeOutfits(wanted, ready, where, wear, words)
     const looks = made.map(o => ({ ...o, id: store.newId(), style: wanted.style }))
     setOutfits(looks)
     looks.forEach(draw)
@@ -174,7 +176,7 @@ export default function StyleView({ garments, person, wear, reload, goToWardrobe
             ) : (
               <div className="ask">
                 <input spellCheck aria-label="Where to (optional)" placeholder="Where to? Optional" value={context}
-                       onChange={e => setContext(e.target.value)} maxLength={160} />
+                       onChange={e => setContext(e.target.value)} maxLength={240} />
                 <button className="primary" onClick={redo} disabled={!!busy || skipped.size === brief.rules.length}>
                   Redo
                 </button>

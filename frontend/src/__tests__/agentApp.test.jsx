@@ -100,6 +100,7 @@ describe('Clothy Buddy', () => {
 
     const body = JSON.parse(sent)
     expect(body.brief.rules.map(r => r.text)).toEqual(['Long velvet coat'])
+    expect(body.said).toBe('goth')   // the words as typed, on Redo too
     expect(Object.keys(body.garments[0]).sort()).toEqual(['category', 'colour', 'detail', 'fabric', 'id', 'type', 'warmth'])
 
     await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -226,7 +227,11 @@ describe('Clothy Buddy', () => {
       { type: 'question', thread: 'th1', question: 'Which vibe?', options: ['goth', 'y2k'] })
     let answered
     routes.answer = (o) => { answered = JSON.parse(o.body); return stream({ type: 'brief', brief: BRIEF }) }
-    routes.outfits = () => reply({ outfits: [{ name: 'Night walk', item_ids: ['t', 'b'], why: 'Dark.', missing: '' }] })
+    let said
+    routes.outfits = (o) => {
+      said = JSON.parse(o.body).said
+      return reply({ outfits: [{ name: 'Night walk', item_ids: ['t', 'b'], why: 'Dark.', missing: '' }] })
+    }
     const user = userEvent.setup()
     render(<App />)
     await user.type(await screen.findByLabelText('Style'), 'something nice')
@@ -234,6 +239,7 @@ describe('Clothy Buddy', () => {
     expect(await screen.findByRole('heading', { name: 'Which vibe?' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'goth' }))
     expect(await screen.findByAltText('Night walk')).toBeInTheDocument()
+    expect(said).toBe('something nice. goth')
     expect(answered).toEqual({ thread: 'th1', style: 'something nice', answer: 'goth', wear: 'both' })
     expect(screen.queryByRole('heading', { name: 'Which vibe?' })).toBeNull()
   })
