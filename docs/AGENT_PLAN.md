@@ -38,23 +38,28 @@ If users ask for sync, encrypt on the device with a key we never hold, or save t
 photo ──► TAG ──► labels, on device ───────────────────────────┐
                                                                ▼
 text ──► STYLE GRAPH ──────────────────► brief ──► user edits ──► DRESS GRAPH ──► outfits ──► RENDER
-         guard ─ gate ─ (1 question)                               fit ─ compose ─ check
+         guard ─ gate ─ (1 question)                               (read) ─ fit ─ compose ─ check
          ─ search ─ store chunks ─ retrieve                        ─ (repair) ─ score
          ─ check ─ (search again)
+         ─ (once more, as a wider style)
 ```
 
 Two LangGraph graphs, split on purpose: the style graph reads the web and sees only public text; the dress graph sees the wardrobe and has no web access.
 
-1. **Tag.** One cheap vision call per garment, once ever.
+The rule for both: **always return outfits.** The app refuses only what is unsafe, keyboard mash, text that is still not about clothes after one question, and a wardrobe that can't make one outfit.
+
+1. **Tag.** One cheap vision call per garment, once ever. Photos that a busy service turns away are saved, and read again by themselves at the end.
 2. **Research (style graph).**
-   - *Guard:* code rejects keyboard mash for free. A cheap *gate* call labels the text style, vague, nonsense or unsafe (only nudity, minors, hate and AI tricks are unsafe). Vague text, or text the gate can't make sense of, gets one quick question with three options; only unsafe text and keyboard mash are turned away at once. If the answer is still vague, the likeliest option is used. The gate also splits a request in two: the well-known style to research ("summer wedding guest") and the asker's own details, with what to show and what to hide kept in separate fields ("show muscles; hide belly"). Details, and the request in the user's own words, go only to outfit building, never into research or the shared cache.
+   - *Guard:* code rejects keyboard mash for free. A year or emoji alone ("2000", "👗👠") goes on to the gate. A cheap *gate* call labels the text style, vague, nonsense or unsafe (only nudity, minors, hate and AI tricks are unsafe). Vague text, or text the gate can't make sense of, gets one quick question with three options; only unsafe text and keyboard mash are turned away at once. If the answer is still vague, the likeliest option is used. The gate also splits a request in two: the well-known style to research ("summer wedding guest") and the asker's own details, with what to show and what to hide kept in separate fields ("show muscles; hide belly"). It lists the pieces, colours and fabrics they ask for (`wants`) and rule out (`refuses`), in English whatever they typed, so that code can match them with clothing labels. And it names the wider style that this one falls under (`broader`). Details, and the request in the user's own words, go only to outfit building, never into research or the shared cache.
    - *Search and store:* two Tavily searches; pages are cleaned, chunked, embedded (`gemini-embedding-001`, 768 dims) and kept in SQLite with sqlite-vec, so the next user of that style reads stored research instead of searching. Stored pages refresh after 30 days. If embeddings are unavailable (the free tier allows 1,000 texts a day, about 15 new styles), pages are stored anyway and ranked by fashion terms instead.
-   - *Check:* the model drafts rules with word-for-word quotes. Code confirms each quote is on the page it names and is about the rule, and counts separate sites. A rule is shown only with 2+ sites. Fewer than 3 such rules: one follow-up search. Verified briefs (4+ rules) are cached; otherwise the user gets an honest "couldn't confirm".
+   - *Check:* the model drafts rules with word-for-word quotes. Code confirms each quote is on the page it names and is about the rule, and counts separate sites. A rule is shown only with 2+ sites. The second one needs a quote too, or a sentence that has every word of the rule and isn't against it. Avoid rules always need two quotes, because a sentence with the same words may well praise them. Fewer than 3 such rules: one follow-up search. Still fewer: once, the same for the wider style (smart casual brunch → smart casual), and the user is told. If that fails too, the brief has only the rules that were confirmed, or none, says so, and the outfits follow the user's own words. Verified briefs (4+ rules) are cached; that note never is.
 3. **Confirm.** The user unticks rules they don't want. This is the approval step.
-4. **Compose (dress graph).** Code first keeps only garments that fit the brief (at most 8 per category, or 20 when the person asked for something personal). If nothing fits, it still builds the closest outfits and names the missing piece. The model gets the brief, the request as typed ("no jeans", "something red") and those labels, no photos. Code rejects made-up garments, duplicates and incomplete outfits, allows one repair, then ranks outfits by how many brief terms they hit. The person's needs (show muscles, rain, sore feet) come before the brief: a second call that sees the needs but not the brief flags outfits that go against them (a coat over what they want to show counts, unless it is cold or wet), before and after repair. Code takes a flagged coat or accessory off by itself; other clashes go to repair. If the check fails, the outfits are still returned, but unchecked ones never replace checked ones. No new model call starts after 45 seconds. Rules the user keeps or removes are fed back to rank rules next time.
+4. **Compose (dress graph).** If the user added words of their own under the brief ("Where to?"), a small model first lists what they ask for and rule out there. Code then takes out what they rule out, and what the style avoids unless they asked for it, so no later step has to work for it to stay out. If no outfit is possible without a refused piece, it stays, and the outfit says so. The closest of the rest go to the model: at most 20 per category, one of each type and colour before a second of the same. If nothing fits the brief, it still builds the closest outfits and names the missing piece. The model gets the brief, the request as typed ("no jeans", "something red") and those labels, no photos. Code rejects made-up garments, duplicates, incomplete outfits and unwearable ones (a dress with trousers, two coats, three tops, more than 8 pieces) and allows one repair. All good outfits are shown, best match first; if the model gives none twice, code picks the closest pieces itself. The person's needs (show muscles, rain, sore feet) come before the brief: a second call that sees the needs but not the brief flags outfits that go against them (a coat over what they want to show counts, unless it is cold or wet), before and after repair. Code takes a flagged coat or accessory off by itself; other clashes go to repair. If the check fails, the outfits are still returned and the trace counts it, but unchecked ones never replace checked ones. No new model call starts after 45 seconds. Rules the user keeps or removes are fed back to rank rules next time.
 5. **Render.** Automatic. Each outfit becomes one generated photo of the user wearing it, or of a model if they have not added their photo. The real clothes are shown underneath. This is the main result and most of the cost: about $0.10 for 3 pictures.
 
-Every loop is bounded (one question, one follow-up search, one repair), and a second pass is a bonus: if it fails or comes back worse, the first answer still stands. `tests/test_loops.py` checks this by playing a model, search and network that misbehave at random. It is cheaper, faster and testable than a free-running agent.
+Every loop is bounded (one question, one follow-up search, one wider style, one repair), and a second pass is a bonus: if it fails or comes back worse, the first answer still stands. `tests/test_loops.py` checks this by playing a model, search and network that misbehave at random. It is cheaper, faster and testable than a free-running agent.
+
+`python -m evals.run e2e` sends 15 messy prompts through both graphs for real, 3 times each, and code checks the outfits. Five of them are held out: score them only after a change, never tune against them.
 
 ### The harness
 
@@ -62,15 +67,15 @@ Every loop is bounded (one question, one follow-up search, one repair), and a se
 
 | Control | Setting |
 |---|---|
-| Calls per run | tag 5, style 16, compose 8, render 1 |
-| Tokens per run | tag 4k, style 90k, compose 40k |
+| Calls per run | tag 5, style 26, compose 12, week plan 8, render 1 |
+| Tokens per run | tag 4k, style 90k, compose 40k, week plan 80k |
 | Daily spend, all users | $1.00 (`AGENT_DAILY_USD`) |
 | Rate limits per IP per hour | tag 120, style 20, compose 30, render 60 |
 | Embeddings | paced under the free tier's 100 a minute; if room is more than 12 s away, chunks are ranked by fashion terms instead |
-| Timeouts | 15 s text, 90 s image |
+| Timeouts | 15 s text, 20 s picking outfits, 60 s a week plan, 90 s image |
 | Busy or broken model | next model in the list |
 | Output | must match a schema, then pass code checks |
-| Logs | model, tokens, cost and time; never content (`GET /api/agent/trace`) |
+| Logs | model, tokens, cost, time and skipped steps; never content (`GET /api/agent/trace`) |
 
 **Hostile web pages.** The stage that reads the web never sees a wardrobe or photo. The stages that do have no web access. The worst a malicious page can do is suggest a bad style rule, which the user sees before it is used.
 
@@ -91,8 +96,9 @@ What keeps it cheap: label once, share briefs, and send words instead of photos 
 
 ### Choices behind that
 
-- **Picking outfits (compose and repair): `gemini-4-hydrogen`** ($1.50 in, $7.50 out), then `gpt-oss-120b` on Groq when `GROQ_API_KEY` is set, then the Flash Lite models. Outfits need the most judgement and few calls. Hydrogen allows only 20 free requests a day, and a dressing takes 1 or 2, so most busy days end on the later models. Groq has not been run live yet.
+- **Picking outfits (compose, repair and the week plan): `gemini-4-hydrogen`** ($1.50 in, $7.50 out), then `gpt-oss-120b` on Groq when `GROQ_API_KEY` is set, then the Flash Lite models. Outfits need the most judgement and few calls. Hydrogen allows only 20 free requests a day, and a dressing or a week plan takes 1 or 2, so most busy days end on the later models. Groq has not been run live yet.
 - **All other text: `gemini-3.5-flash-lite`** ($0.30 in, $2.50 out per million tokens), falling back to `gemini-3.1-flash-lite`. The 3.1 model is slightly cheaper but often stalled during testing.
+- **Thinking: the least each model accepts.** More was tried for reading sources, once per style on 3.1 Flash Lite: 20 rules confirmed instead of 18 on low and 21 instead of 19 on medium, for twice the time. That is too small and too few runs to act on. Not tried yet for the needs check.
 - **Images: `gemini-3.1-flash-lite-image`** ($0.0336 each), half the price of the full Flash image model.
 - **Search: Tavily**, not Google Search grounding. Google's terms forbid caching grounded results or showing them to anyone but the person who asked, which rules out shared briefs, and grounding is not on the free API tier. Tavily is reported to include 1,000 free searches a month, then about $0.008 each. Confirm that, and its caching terms, when you sign up.
 - **Age.** Google's Gemini terms bar apps aimed at, or likely to be used by, under-18s. The 18+ prompt was removed on request; revisit before a public launch.

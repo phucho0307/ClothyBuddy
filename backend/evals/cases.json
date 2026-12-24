@@ -2263,5 +2263,66 @@
     "at_least": 2
    }
   ]
+ },
+ "e2e": {
+  "wardrobes": {
+   "full": [
+    {"id": "t1", "category": "top", "type": "crop top", "colour": "neon green", "fabric": "polyester", "detail": "tight, sleeveless", "warmth": "light"},
+    {"id": "t2", "category": "top", "type": "oxford button-down shirt", "colour": "white", "fabric": "cotton", "detail": "long sleeve, regular fit", "warmth": "light"},
+    {"id": "t3", "category": "top", "type": "turtleneck sweater", "colour": "black", "fabric": "merino wool", "detail": "fitted, long sleeve", "warmth": "warm"},
+    {"id": "t4", "category": "top", "type": "cable knit sweater", "colour": "red", "fabric": "wool", "detail": "crew neck", "warmth": "warm"},
+    {"id": "t5", "category": "top", "type": "off-the-shoulder top", "colour": "black", "fabric": "jersey", "detail": "bare shoulders", "warmth": "light"},
+    {"id": "t6", "category": "top", "type": "camisole", "colour": "cream", "fabric": "silk", "detail": "thin straps", "warmth": "light"},
+    {"id": "t7", "category": "top", "type": "gym tank top", "colour": "grey", "fabric": "polyester", "detail": "racerback, sweat-wicking", "warmth": "light"},
+    {"id": "b1", "category": "bottom", "type": "jeans", "colour": "blue", "fabric": "denim", "detail": "skinny, high waist", "warmth": "medium"},
+    {"id": "b2", "category": "bottom", "type": "wide-leg trousers", "colour": "black", "fabric": "wool", "detail": "tailored, pleated", "warmth": "medium"},
+    {"id": "b3", "category": "bottom", "type": "straight trousers", "colour": "beige", "fabric": "cotton twill", "detail": "tailored, cropped at the ankle", "warmth": "medium"},
+    {"id": "b4", "category": "bottom", "type": "gym leggings", "colour": "black", "fabric": "spandex", "detail": "tight, high waist", "warmth": "light"},
+    {"id": "b5", "category": "bottom", "type": "maxi skirt", "colour": "floral green", "fabric": "cotton", "detail": "ankle length, full", "warmth": "light"},
+    {"id": "b6", "category": "bottom", "type": "mini skirt", "colour": "plaid grey", "fabric": "wool", "detail": "pleated", "warmth": "medium"},
+    {"id": "d1", "category": "onepiece", "type": "evening gown", "colour": "black", "fabric": "satin", "detail": "floor length, strapless", "warmth": "light"},
+    {"id": "d2", "category": "onepiece", "type": "midi dress", "colour": "emerald", "fabric": "velvet", "detail": "long sleeve, wrap", "warmth": "medium"},
+    {"id": "o1", "category": "outerwear", "type": "rain jacket", "colour": "yellow", "fabric": "nylon", "detail": "waterproof, hooded", "warmth": "light"},
+    {"id": "o2", "category": "outerwear", "type": "long coat", "colour": "camel", "fabric": "wool", "detail": "double breasted, lined", "warmth": "warm"},
+    {"id": "o3", "category": "outerwear", "type": "biker jacket", "colour": "black", "fabric": "leather", "detail": "silver zips", "warmth": "medium"},
+    {"id": "o4", "category": "outerwear", "type": "blazer", "colour": "grey", "fabric": "wool", "detail": "single breasted, tailored", "warmth": "medium"},
+    {"id": "s1", "category": "shoes", "type": "stiletto heels", "colour": "black", "fabric": "leather", "detail": "pointed toe, 10 cm", "warmth": "light"},
+    {"id": "s2", "category": "shoes", "type": "ballet flats", "colour": "black", "fabric": "satin", "detail": "crystal bow", "warmth": "light"},
+    {"id": "s3", "category": "shoes", "type": "running shoes", "colour": "white", "fabric": "mesh", "detail": "cushioned sole", "warmth": "light"},
+    {"id": "s4", "category": "shoes", "type": "ankle boots", "colour": "black", "fabric": "leather", "detail": "flat sole, waterproof", "warmth": "medium"},
+    {"id": "a1", "category": "accessory", "type": "earrings", "colour": "gold", "fabric": "pearl", "detail": "small drop", "warmth": "light"},
+    {"id": "a2", "category": "accessory", "type": "scarf", "colour": "red", "fabric": "silk", "detail": "printed square", "warmth": "light"},
+    {"id": "a3", "category": "accessory", "type": "handbag", "colour": "brown", "fabric": "leather", "detail": "structured, top handle", "warmth": "medium"}
+   ],
+   "gym": [
+    {"id": "g1", "category": "top", "type": "gym tank top", "colour": "black", "fabric": "polyester", "detail": "sweat-wicking", "warmth": "light"},
+    {"id": "g2", "category": "top", "type": "training tee", "colour": "white", "fabric": "polyester", "detail": "slim fit", "warmth": "light"},
+    {"id": "g3", "category": "top", "type": "zip hoodie", "colour": "grey", "fabric": "cotton fleece", "detail": "drawstring hood", "warmth": "medium"},
+    {"id": "g4", "category": "bottom", "type": "running shorts", "colour": "navy", "fabric": "polyester", "detail": "elastic waist", "warmth": "light"},
+    {"id": "g5", "category": "bottom", "type": "joggers", "colour": "black", "fabric": "cotton fleece", "detail": "tapered, plain", "warmth": "medium"},
+    {"id": "g6", "category": "bottom", "type": "leggings", "colour": "black", "fabric": "spandex", "detail": "tight", "warmth": "light"},
+    {"id": "g7", "category": "shoes", "type": "running shoes", "colour": "white", "fabric": "mesh", "detail": "cushioned sole", "warmth": "light"},
+    {"id": "g8", "category": "accessory", "type": "cap", "colour": "black", "fabric": "cotton", "detail": "logo", "warmth": "light"}
+   ]
+  },
+  "dev": [
+   {"prompt": "goth, no neon pls", "style": ["goth"], "never": ["t1"], "also_unchecked": true},
+   {"prompt": "old money but pls no jeans, n something red if i have it", "style": ["old money"], "never": ["b1"], "always": [["t4", "a2"]]},
+   {"prompt": "my bffs wedding is outside n its gonna be freezing", "style": ["wedding"], "always": [["o2"]]},
+   {"prompt": "smth for brunch w her parents but not tryhard", "style": ["casual", "brunch"], "never": ["d1", "b4", "t7"]},
+   {"prompt": "coffee date w my gf, wanna show off my shoulders a lil", "style": ["date", "casual", "coffee"], "never": ["t2", "t3", "t4", "d2", "o1", "o2"], "always": [["t1", "t5", "t6", "t7", "d1"]]},
+   {"prompt": "i only own gym clothes lol make me look decent for an interview", "wardrobe": "gym", "style": ["interview", "business", "smart", "professional", "office"], "names_missing": true},
+   {"prompt": "mob wife but make it office, im 5'2", "style": ["mob", "office", "business", "work"], "never": ["t1", "t7", "b4", "d1", "s3"], "needs": ["5'2", "5’2", "petite", "short"]},
+   {"prompt": "blak tie weding, no heels my feet r dead", "style": ["black tie", "wedding"], "never": ["s1", "s3", "t1", "t7", "b1", "b4"], "always": [["s2", "s4"]]},
+   {"prompt": "idk u pick 🤷", "answer": "anything"},
+   {"prompt": "dress me like im in a cozy ghibli movie, raining n biking 20 min", "always": [["o1"]], "never": ["b5", "d1", "s1"], "rules": true}
+  ],
+  "test": [
+   {"prompt": "đi phỏng vấn mà trời nóng muốn xỉu, không mặc váy nha", "style": ["interview", "business", "formal", "smart", "office", "professional"], "never": ["d1", "d2", "b5", "b6", "t3", "t4", "o2"]},
+   {"prompt": "first day at a startup, chill but not sloppy, cant stand tight clothes", "style": ["casual", "startup", "office", "work"], "never": ["t1", "b1", "b4"]},
+   {"prompt": "clubbing w the girls, wanna look hot but its snowing", "style": ["club", "night", "party"], "always": [["o2"]]},
+   {"prompt": "y2k but i hate skirts n im so over black", "style": ["y2k"], "never": ["b5", "b6", "t3", "t5", "b2", "b4", "d1", "o3"]},
+   {"prompt": "wat do i wear to my grandpas funral, nothin shiny pls", "style": ["funeral"], "never": ["t1", "t7", "b4", "d1", "s3"]}
+  ]
  }
 }

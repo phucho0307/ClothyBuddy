@@ -33,6 +33,7 @@ TEXT_PRICES = {
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-2.5-flash": (0.30, 2.50),
+    "groq/openai/gpt-oss-120b": (0.33, 0.71),   # https://console.groq.com/docs/model/openai/gpt-oss-120b
 }
 IMAGE_PRICES = {  # USD per 1K image
     "gemini-3.1-flash-lite-image": 0.0336,
@@ -191,6 +192,11 @@ class Run:
         log.info("%s/%s model=%s tokens=%d/%d usd=%.5f ms=%d",
                  self.name, stage, model, tokens_in, tokens_out, usd, ms)
 
+    def skipped(self, stage: str) -> None:
+        """A step this run had to go on without. Traced like a call, so it can be counted."""
+        log.warning("%s/%s skipped", self.name, stage)
+        store.add_trace(self.name, f"{stage}-skipped", "", 0, 0, 0, 0)
+
     async def _call(self, model: str, contents: list, config, timeout_s: int):
         self._admit()
         client = _client()
@@ -250,7 +256,7 @@ class Run:
         while failures < len(chain):
             alive = [m for m in chain if time.monotonic() - _used_up.get(m, -USED_UP_S) >= USED_UP_S]
             if not alive:
-                raise AgentError(OUT_OF_REQUESTS, 503)
+                raise AgentError(OUT_OF_REQUESTS, 429)   # 503 means it is worth trying again soon
             model = alive[failures % len(alive)]   # the last model standing still gets its retries
             if failures:
                 await asyncio.sleep(min(2 ** (failures - 1), 8))   # 1, 2, 4, 8 s: let a busy service recover

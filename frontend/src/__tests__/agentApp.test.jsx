@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from '../app/App.jsx'
@@ -107,7 +107,7 @@ describe('Clothy Buddy', () => {
     await waitFor(async () => expect((await store.all('looks'))[0]).toMatchObject({ name: 'Night walk', image: { mime: 'image/png' } }))
   })
 
-  it('does not carry one search’s details into the next, but keeps the user’s own words', async () => {
+  it('does not carry what was written for one search into the next', async () => {
     await store.put('garments', garment('t', 'top', 'jumper'))
     await store.put('garments', garment('b', 'bottom', 'trousers'))
     const contexts = []
@@ -127,7 +127,8 @@ describe('Clothy Buddy', () => {
     await search(2)
     await user.type(screen.getByLabelText('Where to (optional)'), 'a concert')
     await search(3)
-    expect(contexts).toEqual(['show my muscles', '', 'a concert'])
+    expect(contexts).toEqual(['show my muscles', '', ''])
+    expect(screen.getByLabelText('Where to (optional)')).toHaveValue('')
   })
 
   it('shows a picture failure next to its outfit', async () => {
@@ -244,6 +245,19 @@ describe('Clothy Buddy', () => {
     expect(screen.queryByRole('heading', { name: 'Which vibe?' })).toBeNull()
   })
 
+  it('passes on what the agent says about a brief, and can redo one without rules', async () => {
+    await store.put('garments', garment('t', 'onepiece', 'dress'))
+    routes.brief = () => stream({ type: 'brief', brief: { ...BRIEF, rules: [], sources: [], note: 'Few sites cover this.' } })
+    let dressed = 0
+    routes.outfits = () => { dressed++; return reply({ outfits: [] }) }
+    const user = userEvent.setup()
+    render(<App />)
+    await lookUp(user)
+    expect(await screen.findByText('Few sites cover this.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Redo' }))
+    await waitFor(() => expect(dressed).toBe(2))
+  })
+
   it('shows errors sent inside the stream', async () => {
     await store.put('garments', garment('t', 'top', 'shirt'))
     routes.brief = () => stream({ type: 'error', message: 'Nothing useful came up.' })
@@ -253,8 +267,64 @@ describe('Clothy Buddy', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Nothing useful came up.')
   })
 
+  const TAGS = { is_clothing: true, category: 'top', type: 'jumper', colour: 'black', fabric: '', detail: '', warmth: 'warm' }
+  const photos = (n) => Array.from({ length: n }, (_, i) => new File(['x'], `${i}.jpg`, { type: 'image/jpeg' }))
+  let waits
+  afterEach(() => { waits?.mockRestore(); waits = null })
+  const noLongWaits = () => {
+    const real = globalThis.setTimeout
+    waits = vi.spyOn(globalThis, 'setTimeout').mockImplementation((f, ms, ...rest) => real(f, ms > 9000 ? 0 : ms, ...rest))
+  }
+
+  it('reads photos again by itself when the AI was too busy for them', async () => {
+    noLongWaits()
+    let calls = 0
+    routes.tag = () => ++calls <= 3 ? reply({ detail: 'The AI service is busy.' }, 503) : reply(TAGS)
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
+    await user.upload(screen.getByLabelText('Add clothes'), photos(5))
+    await waitFor(() => expect(screen.getAllByAltText('black jumper')).toHaveLength(5))
+    await waitFor(() => expect(screen.getByLabelText('Add clothes')).toBeEnabled())
+    expect(calls).toBe(8)
+    expect(await store.all('garments')).toHaveLength(5)   // read twice, added once
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('stops trying when the AI stays busy, and does not retry what waiting cannot fix', async () => {
+    noLongWaits()
+    let calls = 0
+    routes.tag = () => { calls++; return reply({ detail: 'The AI service is busy.' }, 503) }
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
+    await user.upload(screen.getByLabelText('Add clothes'), photos(2))
+    expect(await screen.findByRole('alert')).toHaveTextContent('busy')
+    expect(calls).toBe(4)
+
+    calls = 0
+    routes.tag = () => { calls++; return reply({ detail: 'Today’s free AI requests are used up. Try again tomorrow.' }, 429) }
+    await user.click(screen.getByRole('button', { name: 'Read 2 again' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('tomorrow'))
+    expect(calls).toBe(2)
+  })
+
+  it('lets a wrong detail be fixed', async () => {
+    await store.put('garments', { ...garment('t', 'top', 'jumper'), detail: 'striped' })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
+    await user.click(await screen.findByRole('button', { name: 'black jumper' }))
+    const detail = await screen.findByLabelText('Detail')
+    expect(detail).toHaveValue('striped')
+    await user.clear(detail)
+    await user.type(detail, 'plain, cropped')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(async () => expect((await store.get('garments', 't')).detail).toBe('plain, cropped'))
+  })
+
   it('keeps a photo whose labelling failed, and can retry it', async () => {
-    routes.tag = () => reply({ detail: 'The AI service is busy.' }, 503)
+    routes.tag = () => reply({ detail: 'The AI service is busy.' }, 502)
     const user = userEvent.setup()
     render(<App />)
     await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
@@ -262,7 +332,7 @@ describe('Clothy Buddy', () => {
     expect(await screen.findByAltText('Not read yet')).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent('busy')
 
-    routes.tag = () => reply({ is_clothing: true, category: 'top', type: 'jumper', colour: 'black', fabric: '', detail: '', warmth: 'warm' })
+    routes.tag = () => reply(TAGS)
     await user.click(screen.getByRole('button', { name: 'Read 1 again' }))
     expect(await screen.findByAltText('black jumper')).toBeInTheDocument()
   })

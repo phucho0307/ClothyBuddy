@@ -17,7 +17,7 @@ from PIL import Image
 from agent import dress_graph, harness, knowledge, plan, stages, store, style_graph
 from agent.harness import AgentError, Run
 from agent.schemas import (ComposeRequest, DraftBrief, GarmentTags, GateVerdict, NeedsCheck, OutfitSet, PlanEvent,
-                           PlanSet)
+                           PlanSet, Wishes)
 from config import settings
 from main import app
 from routers.agent import limiter
@@ -75,6 +75,8 @@ def fake_ask(monkeypatch, *answers):
     queue, prompts = list(answers), []
 
     async def ask(self, stage, contents, schema, system, timeout_s=15, models=None):
+        if stage == "wishes" and not (queue and isinstance(queue[0], Wishes)):
+            return Wishes(wants=[], refuses=[])   # only the tests about it care
         prompts.append((stage, contents))
         return queue.pop(0)
 
@@ -94,11 +96,11 @@ def fake_search(monkeypatch, *batches):
 
 
 def is_style(name):
-    return GateVerdict(kind="style", style=name, show="", hide="", body="", plans="", question="", options=[])
+    return GateVerdict(kind="style", style=name, broader="", show="", hide="", body="", plans="", wants=[], refuses=[], question="", options=[])
 
 
 def verdict(kind, question="", options=()):
-    return GateVerdict(kind=kind, style="", show="", hide="", body="", plans="", question=question, options=list(options))
+    return GateVerdict(kind=kind, style="", broader="", show="", hide="", body="", plans="", wants=[], refuses=[], question=question, options=list(options))
 
 
 def rule(text, *evidence, kind="garment"):
@@ -136,11 +138,22 @@ def shortcuts():
 # --- Guard: junk never reaches a model ------------------------------------
 
 @pytest.mark.parametrize("text", ["asdkjh", "!!!!!!", "qwrtyp xcvbnm", "aaaaaaa", "12345 678", "lol lol lol lol"])
-def test_junk_costs_nothing(api, monkeypatch, text):
+@pytest.mark.parametrize("wear", ["both", "men"])
+def test_junk_costs_nothing(api, monkeypatch, text, wear):
     prompts, queries = fake_ask(monkeypatch), fake_search(monkeypatch)
-    out = events(api.post("/api/agent/brief", json={"style": text}))
+    out = events(api.post("/api/agent/brief", json={"style": text, "wear": wear}))
     assert out[-1]["type"] == "error" and "style" in out[-1]["message"]
     assert prompts == [] and queries == []
+
+
+@pytest.mark.parametrize("text", ["2000", "1995", "70", "👗👠", "🖤", "❤️", "👗 !!"])
+def test_a_year_or_emoji_gets_a_question_not_a_refusal(api, monkeypatch, text):
+    fake_ask(monkeypatch, verdict("nonsense"), is_style("goth"), strong())
+    fake_search(monkeypatch, PAGES[:2], [])
+    ask = events(api.post("/api/agent/brief", json={"style": text}))[-1]
+    assert ask["type"] == "question" and len(ask["options"]) >= 2
+    out = events(api.post("/api/agent/answer", json={"thread": ask["thread"], "style": text, "answer": "goth"}))
+    assert out[-1]["brief"]["style"] == "goth"
 
 
 @pytest.mark.parametrize("text", ["goth", "y2k", "old money", "dark academia", "90s grunge",
@@ -202,9 +215,10 @@ def test_expired_question_starts_over_without_asking_again(api, monkeypatch):
 
 
 def test_paused_runs_are_forgotten(monkeypatch):
-    style_graph._paused["old"] = 0.0
+    now = style_graph.time.monotonic()   # counts from boot, so 0 can be a minute ago
+    monkeypatch.setattr(style_graph, "_paused", {"old": now - style_graph.PAUSE_MINUTES * 60 - 1, "new": now - 60})
     asyncio.run(style_graph._forget_old())
-    assert "old" not in style_graph._paused
+    assert list(style_graph._paused) == ["new"]
 
 
 def test_without_search_key_nothing_is_guessed(api, monkeypatch):
@@ -234,7 +248,7 @@ def test_verified_brief_is_cached_and_typed_text_skips_the_gate(api, monkeypatch
 
 
 def test_personal_details_come_back_with_the_brief_but_are_never_stored(api, monkeypatch):
-    mine = GateVerdict(kind="style", style="goth", show="muscles", hide="belly", body="tall", plans="date night", question="", options=[])
+    mine = GateVerdict(kind="style", style="goth", broader="", show="muscles", hide="belly", body="tall", plans="date night", wants=[], refuses=[], question="", options=[])
     prompts = fake_ask(monkeypatch, mine, strong(), mine)
     fake_search(monkeypatch, PAGES[:2], [])
     typed = {"style": "goth to show my muscles on a date"}
@@ -244,6 +258,19 @@ def test_personal_details_come_back_with_the_brief_but_are_never_stored(api, mon
     assert store.get_brief("goth", month).needs == ""          # the shared cache holds no one's details
     assert shortcuts() == {}                                    # so the next request still reads them
     assert events(api.post("/api/agent/brief", json=typed))[-1]["brief"]["needs"] == "show muscles; hide belly; tall; date night"
+    assert stages_called(prompts) == ["gate", "extract", "gate"]
+
+
+def test_wants_and_refusals_come_back_with_the_brief_but_are_never_stored(api, monkeypatch):
+    picky = is_style("goth").model_copy(update={"wants": ["Something red "], "refuses": ["Neon", "neon", " "]})
+    prompts = fake_ask(monkeypatch, picky, strong(), picky)
+    fake_search(monkeypatch, PAGES[:2], [])
+    for _ in range(2):   # the second time the brief is cached, and the words must still be read
+        got = events(api.post("/api/agent/brief", json={"style": "goth no neon"}))[-1]["brief"]
+        assert got["wants"] == ["something red"] and got["refuses"] == ["neon"]
+    month = style_graph.datetime.now(style_graph.timezone.utc).strftime("%B %Y")
+    cached = store.get_brief("goth", month)
+    assert cached.wants == [] and cached.refuses == [] and shortcuts() == {}
     assert stages_called(prompts) == ["gate", "extract", "gate"]
 
 
@@ -327,9 +354,10 @@ def test_rules_from_one_site_are_never_shown(api, monkeypatch):
     single = draft(*[rule(f"Silver hardware {i}", (0, "lace with silver hardware")) for i in range(5)])
     fake_ask(monkeypatch, is_style("goth"), single)
     fake_search(monkeypatch, PAGES[:2], [])
-    out = events(api.post("/api/agent/brief", json={"style": "goth"}))
-    assert out[-1]["type"] == "error" and "Couldn’t confirm" in out[-1]["message"]
+    brief = events(api.post("/api/agent/brief", json={"style": "goth"}))[-1]["brief"]
+    assert brief["rules"] == [] and "your own words" in brief["note"]   # still something to dress from
     assert store.get_brief("goth", style_graph.datetime.now(style_graph.timezone.utc).strftime("%B %Y")) is None
+    assert shortcuts() == {}
 
 
 def test_weak_first_round_triggers_one_more_search(api, monkeypatch):
@@ -355,11 +383,116 @@ def test_stored_research_skips_the_search(api, monkeypatch):
     assert out[-1]["brief"]["verified"] is True
 
 
-def test_no_results_is_reported_in_the_stream(api, monkeypatch):
-    fake_ask(monkeypatch, is_style("zebra core"))
+def niche():
+    return is_style("smart casual brunch menswear").model_copy(update={"broader": "Smart casual"})
+
+
+@pytest.mark.parametrize("found", [PAGES[:2], []])   # too few rules, or no pages at all
+def test_a_niche_style_falls_back_once_to_the_one_it_belongs_to(api, monkeypatch, found):
+    weak = [draft(rule("Velvet coat", *VELVET))] if found else []
+    prompts = fake_ask(monkeypatch, niche(), *weak, strong())
+    queries = fake_search(monkeypatch, found, [], PAGES[:2], [])
+    out = events(api.post("/api/agent/brief", json={"style": "brunch w her parents"}))
+    brief = out[-1]["brief"]
+    assert brief["style"] == "smart casual" and len(brief["rules"]) == 4
+    assert brief["note"] == "Couldn’t confirm “smart casual brunch menswear”, so this is smart casual."
+    assert "Trying smart casual" in [e.get("text") for e in out]
+    assert stages_called(prompts) == ["gate"] + ["extract"] * (len(weak) + 1) and len(queries) == 4
+    month = style_graph.datetime.now(style_graph.timezone.utc).strftime("%B %Y")
+    assert store.get_brief("smart casual", month).note == "" and shortcuts() == {}
+
+
+def test_the_wider_style_comes_from_the_cache_when_it_can(api, monkeypatch):
+    prompts = fake_ask(monkeypatch, is_style("smart casual"), strong(), niche(), draft())
+    queries = fake_search(monkeypatch, PAGES[:2], [], PAGES[:2], [])
+    events(api.post("/api/agent/brief", json={"style": "smart casual"}))
+    out = events(api.post("/api/agent/brief", json={"style": "brunch w her parents"}))
+    assert out[-1]["brief"]["style"] == "smart casual"
+    assert stages_called(prompts) == ["gate", "extract", "gate", "extract"] and len(queries) == 4
+
+
+def test_a_search_outage_does_not_matter_when_the_wider_style_is_cached(api, monkeypatch):
+    fake_ask(monkeypatch, is_style("smart casual"), strong(), niche())
+    fake_search(monkeypatch, PAGES[:2], [])
+    events(api.post("/api/agent/brief", json={"style": "smart casual"}))
+
+    async def search(self, query):
+        raise AgentError("Web search is unavailable right now. Try again later.", 503)
+
+    monkeypatch.setattr(Run, "search", search)
+    out = events(api.post("/api/agent/brief", json={"style": "brunch w her parents"}))
+    assert out[-1]["brief"]["style"] == "smart casual"
+
+
+def test_there_is_only_ever_one_fallback(api, monkeypatch):
+    prompts = fake_ask(monkeypatch, niche(), draft(), draft())
+    fake_search(monkeypatch, PAGES[:2], [], PAGES[:2], [])
+    out = events(api.post("/api/agent/brief", json={"style": "brunch w her parents"}))
+    assert out[-1]["brief"]["style"] == "smart casual" and "your own words" in out[-1]["brief"]["note"]
+    assert stages_called(prompts) == ["gate", "extract", "extract"]
+
+
+def test_a_shortcut_needs_its_brief_or_the_gate_reads_the_text_again(api, monkeypatch):
+    """Next month the brief is gone. Without the gate there would be no wider style to fall back on."""
+    store.put_alias(style_graph._alias({"typed": "brunch"}), "smart casual brunch menswear")
+    prompts = fake_ask(monkeypatch, niche(), draft(), strong())
+    fake_search(monkeypatch, PAGES[:2], [], PAGES[:2], [])
+    out = events(api.post("/api/agent/brief", json={"style": "brunch"}))
+    assert stages_called(prompts)[0] == "gate" and out[-1]["brief"]["style"] == "smart casual"
+
+
+def test_a_pick_for_someone_who_does_not_mind_never_ends_in_an_error(api, monkeypatch):
+    fake_ask(monkeypatch, verdict("vague", "Which vibe?", ["cosy chic", "y2k"]),
+             verdict("vague", "Again?", ["cosy chic", "y2k"]), draft(), strong())
+    fake_search(monkeypatch, PAGES[:2], [], PAGES[:2], [])
+    q = events(api.post("/api/agent/brief", json={"style": "idk u pick"}))[-1]
+    out = events(api.post("/api/agent/answer", json={"thread": q["thread"], "style": "idk u pick", "answer": "anything"}))
+    assert out[-1]["brief"]["style"] == stages.ASK_OPTIONS[0]
+
+
+def test_a_fallback_fits_the_budget_with_room_for_retries(api, monkeypatch):
+    """The longest run: two styles, two rounds each."""
+    weak = draft(rule("Velvet coat", *VELVET), follow_up="more")
+    answers, runs = [niche(), weak, weak, weak, strong()], []
+
+    async def ask(self, *_, **__):
+        self._admit()
+        runs.append(self)
+        return answers.pop(0)
+
+    async def search(self, query):
+        self._admit()
+        return [{**p, "text": f"{p['text']} {query}"} for p in PAGES[:2]]   # new text, so it is embedded again
+
+    async def embed(self, stage, texts, query=False):
+        self._admit()
+        return [[1.0] * settings.embed_dims for _ in texts]
+
+    for name, fake in (("ask", ask), ("search", search), ("embed", embed)):
+        monkeypatch.setattr(Run, name, fake)
+    out = events(api.post("/api/agent/brief", json={"style": "brunch w her parents"}))
+    assert out[-1]["brief"]["style"] == "smart casual"
+    assert runs[0].calls == 19 and runs[0].max_calls - runs[0].calls >= 6
+
+
+def test_a_style_nobody_writes_about_still_gets_dressed(api, monkeypatch):
+    prompts = fake_ask(monkeypatch, is_style("zebra core"), ALL_LOOKS)
     fake_search(monkeypatch)
-    out = events(api.post("/api/agent/brief", json={"style": "zebra core"}))
-    assert out[-1]["type"] == "error" and "Nothing useful" in out[-1]["message"]
+    brief = events(api.post("/api/agent/brief", json={"style": "zebra core"}))[-1]["brief"]
+    assert brief["style"] == "zebra core" and brief["rules"] == [] and "your own words" in brief["note"]
+    looks = api.post("/api/agent/outfits", json={"brief": brief, "garments": WARDROBE, "said": "zebra core"}).json()["outfits"]
+    assert len(looks) == 2 and stages_called(prompts) == ["gate", "compose"]
+
+
+def test_a_search_that_is_down_is_an_error_not_an_unknown_style(api, monkeypatch):
+    fake_ask(monkeypatch, is_style("goth"))
+
+    async def search(self, query):
+        raise AgentError("Web search is unavailable right now. Try again later.", 503)
+
+    monkeypatch.setattr(Run, "search", search)
+    out = events(api.post("/api/agent/brief", json={"style": "goth"}))
+    assert out[-1]["type"] == "error" and "unavailable" in out[-1]["message"]
 
 
 # --- Red team --------------------------------------------------------------
@@ -402,12 +535,48 @@ def test_plurals_are_corroborated_and_repeats_count_once():
     assert [len(r.sources) for r in stages.check_rules(draft(*said), pages)] == [2, 2]
 
 
-@pytest.mark.parametrize("one, other", [("chunky sneakers", "chunky trainers"), ("grey wool coats", "gray wool coats"),
-                                         ("tailored trousers", "tailored pants")])
+@pytest.mark.parametrize("one, other", [
+    ("chunky sneakers", "chunky trainers"), ("grey wool coats", "gray wool coats"), ("tailored trousers", "tailored pants"),
+    ("corseted tops", "a corset top"), ("pleated skirts", "a skirt with pleats"), ("cropped cardigans", "a crop cardigan"),
+    ("tailored blazers", "a blazer with sharp tailoring"), ("denim jackets", "a jean jacket"),
+    ("button-down shirts", "a button up shirt"), ("laced boots", "boots with lacing"), ("striped tops", "a top in stripes"),
+    ("flared jeans", "jeans with a flare"), ("square-toed boots", "square toe boots"), ("ribbed knits", "a knit in rib"),
+    ("tie-dyed shirts", "a tie dye shirt"), ("ripped jeans", "jeans with rips"), ("cuffed trousers", "trousers with cuffs")])
 def test_sites_that_use_another_word_for_the_same_thing_agree(one, other):
     pages = [{"url": "https://a.com", "text": f"this year {one} go with everything"},
              {"url": "https://b.com", "text": f"we love {other} right now"}]
     assert len(stages.check_rules(draft(rule(one, (0, f"year {one} go"))), pages)[0].sources) == 2
+
+
+@pytest.mark.parametrize("one, other", [
+    ("wide leg trousers", "wide leggings and trousers"), ("velvet capes", "a velvet cap"), ("suede coats", "coated suede"),
+    ("silver rings", "silver earrings"), ("silk evening dresses", "an even silk dress"), ("lace tops", "lace-up boots and tops"),
+    ("wool stockings", "wool in stock")])
+def test_words_that_only_look_alike_do_not_agree(one, other):
+    pages = [{"url": "https://a.com", "text": f"this year {one} go with everything"},
+             {"url": "https://b.com", "text": f"we love {other} right now"}]
+    assert len(stages.check_rules(draft(rule(one, (0, f"year {one} go"))), pages)[0].sources) == 1
+
+
+@pytest.mark.parametrize("kind, text, other, sites", [
+    ("garment", "Velvet coat", "We like a velvet jacket. A pea coat works too.", 1),           # two different things
+    ("garment", "Velvet coat", "Velvet jackets\n- Pea coats", 1),
+    ("garment", "Velvet coat", "Nothing beats a coat cut from heavy velvet.", 2),
+    ("garment", "Velvet coat", "Skip the velvet coat this year.", 1),                            # the opposite
+    ("garment", "Velvet coat", "The velvet coat isn’t for everyone.", 1),
+    ("avoid", "Neon colours", "Neon colours are a must have.", 1),
+    ("avoid", "Neon colours", "Avoid neon colours.", 1)])                                        # only a quote counts
+def test_another_site_must_say_the_same_thing_in_one_sentence(kind, text, other, sites):
+    said = f"for this look {text.lower()} matter most"
+    pages = [{"url": "https://a.com", "text": said}, {"url": "https://b.com", "text": other}]
+    [found] = stages.check_rules(draft(rule(text, (0, said), kind=kind)), pages)
+    assert len(found.sources) == sites
+
+
+def test_an_avoid_rule_is_confirmed_by_a_quote_from_each_site():
+    pages = [{"url": "https://a.com", "text": "Avoid neon colours at all costs."}, {"url": "https://b.com", "text": "Neon colours ruin it."}]
+    [found] = stages.check_rules(draft(rule("Neon colours", (0, "avoid neon colours at"), (1, "neon colours ruin it"), kind="avoid")), pages)
+    assert found.sources == [0, 1]
 
 
 def test_two_pages_from_one_site_count_once():
@@ -528,10 +697,31 @@ def outfits(*o):
 ALL_LOOKS = outfits(outfit("t", "b", "s"), outfit("t", "b2", "s"))   # everything WARDROBE can make
 
 
-@pytest.mark.parametrize("ids", [("t", "ghost"), ("t",), ("t", "b", "b2"), ("t", "b", "b")])
-def test_bad_outfits_are_caught(ids):
-    req = ComposeRequest.model_validate({"brief": BRIEF, "garments": WARDROBE})
-    assert stages.outfit_problems(outfits(outfit(*ids)), req)
+@pytest.mark.parametrize("ids, fine", [
+    ("t ghost", False), ("t", False), ("t b b2", False), ("t b b", False),
+    ("d t b", False), ("d b", False), ("t t2 t3 b", False), ("t t2 t3 b c c2", False), ("t b c c2", False),
+    ("d t t2", False), ("t t2 b c s a0 a1 a2 a3", False),
+    ("d", True), ("d t", True), ("d t c s", True), ("t t2 b c s", True), ("t t2 b c s a0 a1 a2", True)])
+def test_only_outfits_someone_could_wear_pass(ids, fine):
+    clothes = [*WARDROBE, garment("t2", "top"), garment("t3", "top"), garment("d", "onepiece"), garment("c", "outerwear"),
+               garment("c2", "outerwear"), *[garment(f"a{i}", "accessory") for i in range(4)]]
+    req = ComposeRequest.model_validate({"brief": BRIEF, "garments": clothes})
+    assert (not stages.outfit_problems(outfits(outfit(*ids.split())), req)) is fine
+
+
+def test_every_outfit_that_passes_can_be_drawn_and_both_prompts_say_the_limits():
+    from routers import agent as router
+    assert router.MAX_RENDER_GARMENTS == stages.MAX_PIECES
+    assert stages.LIMITS in stages.COMPOSE_SYSTEM and stages.LIMITS in plan.PLAN_SYSTEM
+
+
+@pytest.mark.parametrize("clothes, worn", [
+    ([garment("n", "top", "tee", "pink"), *WARDROBE], ["t", "b", "s"]),   # the closest to the style: black
+    ([garment("d", "onepiece"), garment("t", "top")], ["d"])])
+def test_a_model_that_fails_twice_still_leaves_an_outfit(api, monkeypatch, clothes, worn):
+    fake_ask(monkeypatch, outfits(outfit("ghost")), outfits())
+    res = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": clothes})
+    assert [o["item_ids"] for o in res.json()["outfits"]] == [worn]
 
 
 def test_repair_drops_what_is_still_broken(api, monkeypatch):
@@ -543,8 +733,8 @@ def test_repair_drops_what_is_still_broken(api, monkeypatch):
 
 
 def test_incomplete_wardrobe_costs_nothing(api, monkeypatch):
-    prompts = fake_ask(monkeypatch)
-    res = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": WARDROBE[:1]})
+    prompts = fake_ask(monkeypatch, Wishes(wants=[], refuses=[]))
+    res = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": WARDROBE[:1], "context": "no jeans"})
     assert res.status_code == 422 and prompts == []
 
 
@@ -571,12 +761,126 @@ def test_naming_the_style_alone_costs_no_second_look(api, monkeypatch):
     assert stages_called(prompts) == ["compose"]
 
 
-def test_a_colour_they_ask_for_outranks_a_style_that_avoids_it(api, monkeypatch):
+@pytest.mark.parametrize("said, wants, refuses, sent", [
+    ("goth", [], [], False),
+    ("goth, no neon", [], ["neon"], False),
+    ("goth, không mặc đồ neon", [], ["neon"], False),   # the gate answers in English
+    ("goth with neon", ["neon"], [], True),
+    ("goth, neon accents", ["neon accents"], [], True)])
+def test_a_style_rule_yields_only_to_what_they_ask_for(api, monkeypatch, said, wants, refuses, sent):
     clothes = [*WARDROBE, garment("n", "top", "neon tee", "green")]
-    for said, kept in [("goth", False), ("goth with neon", True)]:
-        prompts = fake_ask(monkeypatch, ALL_LOOKS, NeedsCheck(looks=[]), ALL_LOOKS, NeedsCheck(looks=[]))
-        api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": clothes, "said": said})
-        assert ("neon tee" in prompts[0][1][0]) is kept
+    prompts = fake_ask(monkeypatch, ALL_LOOKS, NeedsCheck(looks=[]), ALL_LOOKS, NeedsCheck(looks=[]))
+    api.post("/api/agent/outfits", json={"brief": BRIEF | {"wants": wants, "refuses": refuses}, "garments": clothes,
+                                         "said": said})
+    assert ("neon tee" in prompts[0][1][0]) is sent
+
+
+def test_a_shared_word_does_not_lift_a_style_rule(api, monkeypatch):
+    brief = BRIEF | {"rules": [*BRIEF["rules"], {"kind": "avoid", "text": "White athletic shoes"}],
+                     "wants": ["comfortable shoes"]}
+    clothes = [*WARDROBE, garment("w", "shoes", "athletic shoes", "white")]
+    prompts = fake_ask(monkeypatch, ALL_LOOKS, NeedsCheck(looks=[]))
+    api.post("/api/agent/outfits", json={"brief": brief, "garments": clothes, "said": "goth but comfy shoes"})
+    assert "athletic" not in prompts[0][1][0].split("GARMENTS")[1]
+
+
+def test_a_piece_they_ask_for_is_never_removed_by_the_style(api, monkeypatch):
+    brief = BRIEF | {"rules": [*BRIEF["rules"], {"kind": "avoid", "text": "Bright red"}], "wants": ["red"]}
+    clothes = [*WARDROBE, garment("r", "accessory", "scarf", "bright red")]
+    prompts = fake_ask(monkeypatch, ALL_LOOKS, NeedsCheck(looks=[]))
+    api.post("/api/agent/outfits", json={"brief": brief, "garments": clothes, "said": "goth, something red"})
+    assert "bright red scarf" in prompts[0][1][0]
+
+
+def test_a_refused_piece_never_appears_even_unchecked(api, monkeypatch):
+    """The model picks it anyway and the check that would catch it is down."""
+    clothes = [*WARDROBE, garment("n", "top", "neon tee", "green")]
+
+    async def ask(self, stage, contents, schema, system, timeout_s=15, models=None):
+        if stage == "needs":
+            raise AgentError("busy", 503)
+        return outfits(outfit("n", "b", "s"), outfit("t", "b", "s"), outfit("t", "b2", "s"))
+
+    monkeypatch.setattr(Run, "ask", ask)
+    body = {"brief": BRIEF | {"refuses": ["neon"]}, "garments": clothes, "said": "goth, absolutely no neon"}
+    got = [o["item_ids"] for o in api.post("/api/agent/outfits", json=body).json()["outfits"]]
+    assert got == [["t", "b", "s"], ["t", "b2", "s"]]
+
+
+@pytest.mark.parametrize("before, typed, read, sent", [
+    ({}, "no neon", Wishes(wants=[], refuses=["neon"]), False),
+    ({"rules": BRIEF["rules"][:2]}, "no neon", Wishes(wants=[], refuses=["neon"]), False),   # the style has nothing against it
+    ({}, "something neon", Wishes(wants=["neon"], refuses=[]), True),                        # the style does, but they ask
+    ({"refuses": ["neon"]}, "ok neon is fine", Wishes(wants=["neon"], refuses=[]), True),    # newer wins
+    ({"wants": ["neon top"]}, "no neon after all", Wishes(wants=[], refuses=["neon"]), False),
+    ({"refuses": ["neon"]}, "a concert", Wishes(wants=[], refuses=[]), False)])
+def test_what_they_add_in_where_to_counts_like_the_first_text(api, monkeypatch, before, typed, read, sent):
+    clothes = [*WARDROBE, garment("n", "top", "neon top", "green")]
+    prompts = fake_ask(monkeypatch, read, ALL_LOOKS, NeedsCheck(looks=[]), ALL_LOOKS, NeedsCheck(looks=[]))
+    api.post("/api/agent/outfits", json={"brief": BRIEF | before, "garments": clothes, "said": "goth", "context": typed})
+    assert stages_called(prompts)[:2] == ["wishes", "compose"] and typed in prompts[0][1][0]
+    assert ("green neon top" in prompts[1][1][0]) is sent
+    assert "GARMENTS" not in prompts[0][1][0]
+
+
+@pytest.mark.parametrize("context, calls", [("tall", ["compose", "needs"]), ("", ["compose"]), ("tall, no neon", ["wishes", "compose", "needs"])])
+def test_only_words_the_gate_has_not_read_cost_a_call(api, monkeypatch, context, calls):
+    prompts = fake_ask(monkeypatch, *([Wishes(wants=[], refuses=["neon"])] if "wishes" in calls else []), ALL_LOOKS, NeedsCheck(looks=[]))
+    api.post("/api/agent/outfits", json={"brief": BRIEF | {"needs": "tall"}, "garments": WARDROBE, "said": "goth", "context": context})
+    assert stages_called(prompts) == calls
+
+
+def test_outfits_come_even_when_the_added_words_could_not_be_read(api, monkeypatch):
+    async def ask(self, stage, contents, schema, system, timeout_s=15, models=None):
+        if stage != "compose":
+            raise AgentError("busy", 503)
+        return ALL_LOOKS
+
+    monkeypatch.setattr(Run, "ask", ask)
+    body = {"brief": BRIEF | {"refuses": ["neon"]}, "garments": [*WARDROBE, garment("n", "top", "neon top")], "context": "no jeans"}
+    assert len(api.post("/api/agent/outfits", json=body).json()["outfits"]) == 2
+    assert {s["step"] for s in api.get("/api/agent/trace").json()["steps"]} == {"wishes-skipped", "needs-skipped"}
+
+
+def test_reading_the_added_words_never_takes_the_time_to_pick_clothes(api, monkeypatch):
+    async def ask(self, stage, contents, schema, system, timeout_s=15, models=None):
+        if stage == "wishes":
+            await asyncio.sleep(3)   # every small model times out, one after the other
+        return ALL_LOOKS if schema is OutfitSet else NeedsCheck(looks=[]) if schema is NeedsCheck else Wishes(wants=[], refuses=[])
+
+    monkeypatch.setattr(Run, "ask", ask)
+    monkeypatch.setattr(dress_graph, "READ_S", .01, raising=False)
+    res = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": WARDROBE, "context": "no jeans"})
+    assert len(res.json()["outfits"]) == 2
+    assert {s["step"] for s in api.get("/api/agent/trace").json()["steps"]} == {"wishes-skipped"}
+
+
+def test_a_refused_piece_is_worn_only_when_nothing_else_is_left_and_it_says_so(api, monkeypatch):
+    clothes = [garment("t", "top", "shirt"), garment("n", "top", "neon tee"), garment("j", "bottom", "jeans"),
+               garment("s", "shoes", "boots")]
+    prompts = fake_ask(monkeypatch, outfits(outfit("t", "j", "s")), NeedsCheck(looks=[]))
+    body = {"brief": BRIEF | {"refuses": ["jeans", "neon"]}, "garments": clothes, "said": "goth, no jeans, no neon"}
+    [look] = api.post("/api/agent/outfits", json=body).json()["outfits"]
+    assert look["item_ids"] == ["t", "j", "s"] and "jeans" in look["why"] and "ruled out" in look["why"]
+    assert "neon tee" not in prompts[0][1][0]   # only the kind that is missing comes back
+
+
+@pytest.mark.parametrize("refused, label, category, gone", [
+    ("jeans", "dark blue jeans", "bottom", True), ("jeans", "jean jacket", "outerwear", False),
+    ("dresses", "satin dress", "onepiece", True), ("dresses", "white dress shirt", "top", False),
+    ("shorts", "denim shorts", "bottom", True), ("shorts", "short sleeve polo", "top", False),
+    ("tights", "black tights", "accessory", True), ("tights", "tight fit tee", "top", False),
+    ("boots", "ankle boots", "shoes", True), ("boots", "boot-cut trousers", "bottom", False),
+    ("heels", "strappy heels", "shoes", True), ("heels", "loafers with a flat heel", "shoes", False),
+    ("prints", "floral print blouse", "top", True), ("neon colours", "neon tee", "top", True),
+    ("black tops", "black polo", "top", True), ("black tops", "black jeans", "bottom", False),
+    ("crop tops", "cropped tee", "top", True), ("heels", "heeled sandals", "shoes", True), ("stripes", "striped shirt", "top", True),
+    ("caps", "cap sleeve tee", "top", False), ("lace", "lace-up boots", "shoes", False), ("prints", "printed dress", "onepiece", True),
+    ("fitted tops", "relaxed fit polo", "top", False), ("accessories", "gold hoops", "accessory", True),
+    ("hoodies", "zip hoodie", "top", True), ("hoody", "grey hoodie", "top", True), ("jerseys", "football jersey", "top", True)])
+def test_a_refusal_removes_what_it_names_and_nothing_else(refused, label, category, gone):
+    piece = ComposeRequest.model_validate({"brief": BRIEF, "garments": [garment("x", category, label, "")]}).garments[0]
+    assert dress_graph._named(piece, dress_graph._names([refused])) is gone
 
 
 def test_fit_sends_only_relevant_clothes(api, monkeypatch):
@@ -585,10 +889,47 @@ def test_fit_sends_only_relevant_clothes(api, monkeypatch):
     neon = garment("n", "top", "neon tee", "green")
     api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": [*tops, neon, garment("b", "bottom")]})
     sent = prompts[0][1][0]
-    assert sent.count("|top|") == 8 and "neon" not in sent
+    assert sent.count("|top|") == 12 and "neon" not in sent
 
 
-def test_score_drops_off_style_outfits_and_puts_the_best_first(api, monkeypatch):
+@pytest.mark.parametrize("tees, sent", [
+    ([garment(f"t{i}", "top", "graphic tee", "red") for i in range(8)], 9),
+    ([garment(f"t{i}", "top", "graphic tee", "red") for i in range(30)], 20),
+    ([garment(f"t{i}", "top", "graphic tee", f"shade {i}") for i in range(30)], 20)])
+def test_the_one_shirt_is_sent_however_many_tees_there_are(api, monkeypatch, tees, sent):
+    clothes = [*tees, garment("ox", "top", "oxford button-down", "light blue"), garment("b", "bottom")]
+    prompts = fake_ask(monkeypatch, outfits(outfit("ox", "b"), outfit("t0", "b"), outfit("t1", "b")))
+    api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": clothes})
+    assert "oxford" in prompts[0][1][0] and prompts[0][1][0].count("|top|") == sent
+
+
+def test_a_piece_they_ask_for_is_sent_first(api, monkeypatch):
+    clothes = [*[garment(f"t{i}", "top", "tee") for i in range(30)], garment("r", "top", "tee", "red"), garment("b", "bottom")]
+    prompts = fake_ask(monkeypatch, outfits(outfit("r", "b"), outfit("t0", "b"), outfit("t1", "b")))
+    api.post("/api/agent/outfits", json={"brief": BRIEF | {"wants": ["red"]}, "garments": clothes})
+    assert prompts[0][1][0].split("warmth)\n")[1].startswith("r|top|")
+
+
+def test_every_valid_outfit_is_shown_best_match_first(api, monkeypatch):
+    brief = BRIEF | {"rules": [{"kind": "garment", "text": "Long velvet coat"}, {"kind": "avoid", "text": "Neon"}]}
+    clothes = [garment("p", "top", "long sleeve tee", "pink"), garment("w", "top", "shirt", "white"),
+               garment("v", "top", "velvet top", "wine"), garment("b", "bottom", "jeans", "blue")]
+    fake_ask(monkeypatch, outfits(outfit("p", "b"), outfit("w", "b"), outfit("v", "b")))
+    res = api.post("/api/agent/outfits", json={"brief": brief, "garments": clothes})
+    # "long" alone is no match for a long velvet coat, so the pink tee doesn't come first.
+    assert [o["item_ids"] for o in res.json()["outfits"]] == [["v", "b"], ["p", "b"], ["w", "b"]]
+
+
+def test_a_piece_that_covers_more_of_a_rule_ranks_higher(api, monkeypatch):
+    brief = BRIEF | {"rules": [{"kind": "garment", "text": "Velvet coat"}]}
+    clothes = [garment("t", "top", "tee"), garment("b", "bottom", "jeans"), garment("v", "outerwear", "velvet cape"),
+               garment("c", "outerwear", "velvet coat"), garment("b2", "bottom", "skirt"), garment("b3", "bottom", "shorts")]
+    fake_ask(monkeypatch, outfits(outfit("t", "b"), outfit("t", "b2", "v"), outfit("t", "b3", "c")))
+    res = api.post("/api/agent/outfits", json={"brief": brief, "garments": clothes})
+    assert [o["item_ids"] for o in res.json()["outfits"]] == [["t", "b3", "c"], ["t", "b2", "v"], ["t", "b"]]
+
+
+def test_a_different_look_comes_before_the_same_one_without_its_coat(api, monkeypatch):
     clothes = [garment("t", "top"), garment("p", "top", colour="pink"), garment("n", "top", "neon tee", "green"),
                garment("b", "bottom"), garment("c", "outerwear", "long coat")]
     fake_ask(monkeypatch, outfits(outfit("p", "b"), outfit("t", "b", "c"), outfit("t", "b")))
@@ -649,7 +990,7 @@ def test_outfits_that_could_not_be_checked_never_replace_checked_ones(api, monke
         return queue.pop(0)
 
     monkeypatch.setattr(Run, "ask", ask)
-    res = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": WARDROBE, "context": "show my arms"})
+    res = api.post("/api/agent/outfits", json={"brief": BRIEF | {"needs": "show my arms"}, "garments": WARDROBE, "context": "show my arms"})
     assert [o["item_ids"] for o in res.json()["outfits"]] == [["t", "b2", "s"]]
 
 
@@ -703,17 +1044,22 @@ def test_outfits_survive_a_failed_check_or_repair(api, monkeypatch, fails):
         return answers[stage]
 
     monkeypatch.setattr(Run, "ask", ask)
-    res = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": WARDROBE, "context": "heatwave"})
+    res = api.post("/api/agent/outfits", json={"brief": BRIEF | {"needs": "heatwave"}, "garments": WARDROBE, "context": "heatwave"})
     got = [o["item_ids"] for o in res.json()["outfits"]]
     assert got == ([["t", "b"], ["t", "b2"]] if fails == "needs" else [["t", "b2"]])
 
 
-def test_needs_let_more_clothes_through(api, monkeypatch):
-    prompts = fake_ask(monkeypatch, outfits(*[outfit(f"t{i}", "b") for i in range(3)]), NeedsCheck(looks=[]))
-    tops = [garment(f"t{i}", "top") for i in range(12)]
-    api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": [*tops, garment("b", "bottom")],
-                                         "context": "show my arms"})
-    assert prompts[0][1][0].count("|top|") == 12
+def test_a_needs_check_that_could_not_run_is_counted(api, monkeypatch):
+    async def ask(self, stage, contents, schema, system, timeout_s=15, models=None):
+        if stage == "needs":
+            raise AgentError("busy", 503)
+        return ALL_LOOKS
+
+    monkeypatch.setattr(Run, "ask", ask)
+    for _ in range(2):
+        api.post("/api/agent/outfits", json={"brief": BRIEF | {"needs": "heatwave"}, "garments": WARDROBE, "context": "heatwave"})
+    steps = {s["step"]: s["calls"] for s in api.get("/api/agent/trace").json()["steps"]}
+    assert steps == {"needs-skipped": 2}
 
 
 def test_too_few_outfits_asks_once_for_more_and_keeps_the_first(api, monkeypatch):
@@ -740,7 +1086,7 @@ def test_repair_points_at_the_outfit_number_the_model_used(api, monkeypatch):
 def test_an_avoid_rule_only_removes_what_it_names(rule_text, label, gone):
     _, avoid = dress_graph._split([stages.Rule(kind="avoid", text=rule_text)])
     piece = ComposeRequest.model_validate({"brief": BRIEF, "garments": [garment("x", "top", label, "white")]}).garments[0]
-    assert dress_graph._avoided(piece, avoid) is gone
+    assert dress_graph._named(piece, avoid) is gone
 
 
 def test_different_looks_come_before_the_same_look_in_other_shoes(monkeypatch):
@@ -901,8 +1247,9 @@ def test_a_spent_daily_quota_is_named_and_each_model_tried_once(monkeypatch):
     with pytest.raises(AgentError, match="used up"):
         asyncio.run(Run("t", 9).ask("s", ["x"], OutfitSet, ""))
     assert len(used) == len(set(settings.agent_text_models))
-    with pytest.raises(AgentError, match="used up"):   # and the next step doesn't knock again
+    with pytest.raises(AgentError, match="used up") as again:   # and the next step doesn't knock again
         asyncio.run(Run("t", 9).ask("s", ["x"], OutfitSet, ""))
+    assert again.value.status == 429   # the app tries a 503 again by itself; this won't pass today
     assert len(used) == len(set(settings.agent_text_models))
 
 
@@ -950,14 +1297,26 @@ def test_outfits_try_the_best_model_then_groq_then_the_small_ones(monkeypatch):
     assert sent[0]["model"] == "openai/gpt-oss-120b" and "rules" in sent[0]["messages"][0]["content"]
 
 
+def test_free_groq_calls_do_not_eat_the_daily_budget(monkeypatch):
+    fake_groq(monkeypatch, (200, '{"outfits": []}'))
+    asyncio.run(Run("t", 9).ask("s", ["x"], OutfitSet, "", models=["groq/openai/gpt-oss-120b"]))
+    # 9 tokens in and 3 out. At the unknown rate, 28 such calls of a normal size reached the $1 cap.
+    assert store.spent_today() == pytest.approx((9 * 0.33 + 3 * 0.71) / 1e6)
+
+
+def test_every_model_we_use_has_a_price():
+    assert {*settings.agent_text_models, *settings.agent_dress_models} <= harness.TEXT_PRICES.keys()
+
+
 def test_groq_is_skipped_without_a_key(monkeypatch):
     used = fake_gemini(monkeypatch, SdkTimeout(), '{"outfits": []}')
     asyncio.run(Run("t", 9, 10_000_000).ask("s", ["x"], OutfitSet, "", models=settings.agent_dress_models))
     assert [m for m, _ in used] == ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
 
 
-def test_groq_strict_schema_requires_and_closes_everything():
-    schema = harness._strict(OutfitSet)
+@pytest.mark.parametrize("answer", [OutfitSet, PlanSet])
+def test_groq_strict_schema_requires_and_closes_everything(answer):
+    schema = harness._strict(answer)
     objects = [schema, *schema["$defs"].values()]
     assert all(o["additionalProperties"] is False and o["required"] == list(o["properties"]) for o in objects)
     assert '"default"' not in json.dumps(schema)
@@ -968,12 +1327,15 @@ def test_only_outfit_building_uses_the_scarce_model(api, monkeypatch):
 
     async def ask(self, stage, contents, schema, system, timeout_s=15, models=None):
         chains[stage] = models
+        if schema is Wishes:
+            return Wishes(wants=[], refuses=["jeans"])
         return ALL_LOOKS if schema is OutfitSet else NeedsCheck.model_validate(
             {"looks": [{"outfit": 1, "reason": "no", "against": ["b"], "lacks": []}]})
 
     monkeypatch.setattr(Run, "ask", ask)
     api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": WARDROBE, "context": "no jeans"})
-    assert chains == {"compose": settings.agent_dress_models, "repair": settings.agent_dress_models, "needs": None}
+    assert chains == {"compose": settings.agent_dress_models, "repair": settings.agent_dress_models, "needs": None,
+                      "wishes": None}
 
 
 def test_thinking_is_off_in_the_form_each_model_accepts(monkeypatch):
@@ -1068,6 +1430,48 @@ def test_plan_dresses_every_event(api, monkeypatch):
         "w1": ["t0", "b0"], "g1": ["t1", "b1"], "w2": ["t2", "b2"]}
     assert stages_called(prompts) == ["plan"]
     assert "g1|Mon|18:00-19:00|Chest day (Gym)" in prompts[0][1][0]
+
+
+def test_plans_go_to_the_models_that_dress(api, monkeypatch):
+    used = []
+
+    async def ask(self, stage, contents, schema, system, timeout_s=15, models=None):
+        used.append((stage, models))
+        return planned(("w1", ["t0", "b0"]))   # two events missing, so it is repaired too
+
+    monkeypatch.setattr(Run, "ask", ask)
+    api.post("/api/agent/plan", json={"events": WEEK, "garments": CLOSET})
+    assert used == [("plan", settings.agent_dress_models), ("plan-repair", settings.agent_dress_models)]
+
+
+def long_id(n):
+    """Like the app's: 24 random characters. These two start the same."""
+    return f"{'3fa29' if n < 2 else f'{n:02}c1e'}{n}{'0' * 18}"
+
+
+def test_the_model_copies_short_ids_and_the_app_gets_its_own_back(api, monkeypatch):
+    clothes = [garment(long_id(n), c) for n, c in enumerate(["top", "top", "bottom", "bottom", "shoes"])]
+    seen = []
+
+    async def ask(self, stage, contents, schema, system, timeout_s=15, models=None):
+        seen.append(contents[0])
+        ids = {n: re.search(rf"^({long_id(n)[:4]}\w*)\|(?:top|bottom|shoes)", contents[0], re.M) for n in (2, 3, 4)}
+        top = re.findall(r"^(3fa2\w*)\|top", contents[0], re.M)
+        a, b = [top[0], ids[2][1], ids[4][1]], [top[1], ids[3][1]]
+        if stage == "plan":
+            return planned(*[(e, a) for e in re.findall(r"^(\w+)\|(?:Mon|Tue)\|(?!.*->)", contents[0], re.M)])
+        return outfits(outfit(*a), outfit(*b), outfit(a[0], b[1]))
+
+    monkeypatch.setattr(Run, "ask", ask)
+    looks = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": clothes}).json()["outfits"]
+    assert {i for o in looks for i in o["item_ids"]} == {g["id"] for g in clothes}
+
+    week = [{**e, "id": long_id(10 + n)} for n, e in enumerate(WEEK)]
+    keep = [{"event_id": long_id(10), "item_ids": [long_id(1), long_id(3), "deleted"], "why": "", "missing": ""}]
+    looks = api.post("/api/agent/plan", json={"events": week, "garments": clothes, "keep": keep}).json()["looks"]
+    assert [(k["event_id"], k["item_ids"]) for k in looks] == [
+        (long_id(n), [long_id(0), long_id(2), long_id(4)]) for n in (11, 12)]
+    assert not any("0" * 18 in prompt for prompt in seen)
 
 
 def test_plan_repairs_a_top_worn_two_days_running(api, monkeypatch):

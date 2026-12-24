@@ -13,7 +13,7 @@ RuleKind = Literal["garment", "colour", "fabric", "silhouette", "accessory", "av
 
 class GarmentTags(BaseModel):
     is_clothing: bool = Field(description="False if the photo has no wearable item")
-    category: Category
+    category: Category = Field(description="onepiece is a dress or jumpsuit, worn with no bottom. A bodysuit is a top")
     type: str = Field(description="Specific type, e.g. 'pleated midi skirt'")
     colour: str
     fabric: str = Field(description="Best guess, e.g. 'velvet', 'denim'")
@@ -22,6 +22,13 @@ class GarmentTags(BaseModel):
 
 
 # --- Gate ------------------------------------------------------------------
+
+# Code matches these with clothing labels, so they are English whatever was typed.
+Wants = Annotated[list[str], Field(description="Pieces, colours, fabrics or prints they ask to wear, in plain "
+                                               "English, 1 to 3 words each. Empty if they named none")]
+Refuses = Annotated[list[str], Field(description="Pieces, colours, fabrics or prints they rule out, in plain "
+                                                 "English, 1 to 3 words each. Empty if they named none")]
+
 
 class GateVerdict(BaseModel):
     kind: Literal["style", "vague", "nonsense", "unsafe"]
@@ -35,7 +42,11 @@ class GateVerdict(BaseModel):
                                   "Empty if nothing, or already in show or hide. Never what a WEARS line says")
     plans: str = Field(description="Weather, activities or other plans the clothes must also work for, besides the "
                                    "main occasion. Under 10 words. Empty if they said nothing")
+    wants: Wants
+    refuses: Refuses
     style: str = Field(description="For style: the well-known style to research, 1 to 4 lowercase words. Else empty")
+    broader: str = Field(description="For style: the best-known style or dress code it falls under, 1 or 2 lowercase "
+                                     "words, the same again when it is already that. Else empty")
     question: str = Field(description="For vague: one short question under 10 words. Else empty")
     options: list[str] = Field(description="For vague: 3 likely answers, each a style name of 1 to 3 words. Else empty")
 
@@ -43,6 +54,12 @@ class GateVerdict(BaseModel):
     def needs(self) -> str:
         parts = (self.show and f"show {self.show}", self.hide and f"hide {self.hide}", self.body, self.plans)
         return "; ".join(part for part in parts if part)
+
+
+class Wishes(BaseModel):
+    """The same two lists, from what someone adds once the brief is there."""
+    wants: Wants
+    refuses: Refuses
 
 
 # --- Research --------------------------------------------------------------
@@ -56,6 +73,9 @@ class DraftRule(BaseModel):
     kind: RuleKind
     text: str = Field(description="2 to 4 words, e.g. 'long velvet coat'")
     evidence: list[Evidence]
+
+
+Named = Annotated[str, Field(max_length=40)]   # a piece, colour or fabric the asker named
 
 
 class Swatch(BaseModel):
@@ -91,12 +111,16 @@ class StyleBrief(BaseModel):
     sources: list[Source] = Field(default=[], max_length=20)
     # The asker's own details from the gate. Per request only: never stored with the shared brief.
     needs: str = Field(default="", max_length=240)
+    wants: list[Named] = Field(default=[], max_length=8)
+    refuses: list[Named] = Field(default=[], max_length=8)
+    # What to tell them when this isn't quite the style they named.
+    note: str = Field(default="", max_length=240)
     # True only when code found at least MIN_CONFIRMED rules backed by two sites.
     verified: bool = False
 
 
 class BriefRequest(BaseModel):
-    style: str = Field(min_length=2, max_length=300)
+    style: str = Field(min_length=1, max_length=300)   # one emoji is one character
     wear: Wear = "both"
 
 
@@ -104,7 +128,7 @@ class AnswerRequest(BaseModel):
     """The user's answer to the gate's question. `style` is what they first typed,
     so the run can start over if the paused one has expired."""
     thread: str = Field(max_length=64)
-    style: str = Field(min_length=2, max_length=300)
+    style: str = Field(min_length=1, max_length=300)
     answer: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
     wear: Wear = "both"
 

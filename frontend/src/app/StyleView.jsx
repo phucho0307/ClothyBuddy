@@ -16,7 +16,6 @@ export default function StyleView({ garments, person, wear, reload, goToWardrobe
   const [said, setSaid] = useState('')   // the request in the user's own words, answer included
   const [skipped, setSkipped] = useState(new Set())
   const [context, setContext] = useState('')
-  const [filled, setFilled] = useState('')   // what the agent put in "Where to?", as opposed to the user
   const [outfits, setOutfits] = useState([])
   const [busy, setBusy] = useState('')   // '', 'research' or 'compose'
   const [error, setError] = useState('')
@@ -54,10 +53,9 @@ export default function StyleView({ garments, person, wear, reload, goToWardrobe
   const handle = async (result, typed, words = typed) => {
     if (result.question) return setQuestion({ ...result.question, typed })
     // Personal details the agent split off (fit, body, plans) fill "Where to?" for the outfits.
-    // What it filled in for the last search doesn't carry over to this one; the user's own words do.
-    const where = result.brief.needs || (context === filled ? '' : context.trim())
+    // Whatever it held was about the last search.
+    const where = result.brief.needs || ''
     setContext(where)
-    setFilled(where)
     setSaid(words)
     setBrief(result.brief)
     if (ready.length) await dress(result.brief, where, words)
@@ -159,6 +157,7 @@ export default function StyleView({ garments, person, wear, reload, goToWardrobe
                 {brief.palette.map(c => <i key={c.name} title={c.name} style={{ background: c.hex }} />)}
               </div>
             </div>
+            {brief.note && <p className="brief-note">{brief.note}</p>}
             <div className="rules" role="group" aria-label="Style rules, tap to remove">
               {brief.rules.map((r, i) => (
                 <button key={i} aria-pressed={!skipped.has(i)} className={r.kind === 'avoid' ? 'avoid' : undefined}
@@ -177,7 +176,7 @@ export default function StyleView({ garments, person, wear, reload, goToWardrobe
               <div className="ask">
                 <input spellCheck aria-label="Where to (optional)" placeholder="Where to? Optional" value={context}
                        onChange={e => setContext(e.target.value)} maxLength={240} />
-                <button className="primary" onClick={redo} disabled={!!busy || skipped.size === brief.rules.length}>
+                <button className="primary" onClick={redo} disabled={!!busy}>
                   Redo
                 </button>
               </div>

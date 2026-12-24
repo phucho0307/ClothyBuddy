@@ -10,9 +10,9 @@ import os
 import pytest
 from hypothesis import HealthCheck, given, settings as fuzz, strategies as st
 
-from agent import dress_graph, knowledge, plan, stages, store, style_graph
+from agent import dress_graph, harness, knowledge, plan, stages, store, style_graph
 from agent.harness import AgentError, Run
-from agent.schemas import ComposeRequest, GateVerdict, NeedsCheck, OutfitSet, PlanRequest, PlanSet
+from agent.schemas import ComposeRequest, GateVerdict, NeedsCheck, OutfitSet, PlanRequest, PlanSet, Wishes
 from tests.test_agent import BRIEF, PAGES, draft, isolated, rule, strong  # noqa: F401 (fixture)
 
 many = fuzz(max_examples=int(os.environ.get("FUZZ", 100)), deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
@@ -36,18 +36,19 @@ def play(monkeypatch, script):
 
 # --- Style graph -----------------------------------------------------------
 
-def said(kind, style="", needs="", question="", options=()):
-    return GateVerdict(kind=kind, style=style, show="", hide="", body=needs, plans="", question=question, options=list(options))
+def said(kind, style="", needs="", question="", options=(), broader=""):
+    return GateVerdict(kind=kind, style=style, broader=broader, show="", hide="", body=needs, plans="", wants=[], refuses=[], question=question, options=list(options))
 
 
 # Mostly sensible answers, so runs get deep into the loop; the rest is anything the schema allows.
 gates = st.one_of(
     st.sampled_from([said("style", "goth"), said("style", "goth", "tall"), said("style", "90s"),
+                     said("style", "whimsygoth", broader="goth"), said("style", "goth", broader="goth"),
                      said("vague", question="Which?", options=["goth", "y2k"])]),
     st.sampled_from([said("vague", question="Which?", options=["goth", "y2k"]), said("style", "goth")]),
     st.builds(said, st.sampled_from(["style", "vague", "nonsense", "unsafe"]), st.sampled_from(["", "goth", "x"]),
               st.sampled_from(["", "tall"]), st.sampled_from(["", "Which?"]),
-              st.lists(st.sampled_from(["", "goth", "y2k"]), max_size=4)))
+              st.lists(st.sampled_from(["", "goth", "y2k"]), max_size=4), st.sampled_from(["", "goth", "x"])))
 nearly = strong(3).model_copy(update={"follow_up_query": "more"})   # enough to show, asks for a second round
 drafts = st.sampled_from([strong(), strong(3), strong(2), draft(), draft(follow_up="more"), nearly, nearly, nearly,
                           strong(1).model_copy(update={"follow_up_query": "more"}),
@@ -100,7 +101,7 @@ def test_style_loop_always_ends_well(data):
             return out
 
         mp.setattr(Run, "search", search)
-        typed = data.draw(st.sampled_from(["goth", "something nice", "90s", "sooooo cute"]), label="typed")
+        typed = data.draw(st.sampled_from(["goth", "something nice", "90s", "sooooo cute", "2000", "👗👠"]), label="typed")
         got = drive(style_graph.run(typed))
         questions = [e for e in got if e["type"] == "question"]
         assert questions or got[-1].get("message") != stages.NOT_A_STYLE, "turned away without a question"
@@ -112,20 +113,27 @@ def test_style_loop_always_ends_well(data):
         ends = [e for e in got if e["type"] in ("brief", "error")]
         assert len(ends) == 1 and got[-1] is ends[0]
         assert sum(e["type"] == "question" for e in got) <= 1
-        assert calls.count("gate") <= 2 and calls.count("extract") <= 2 and len(searches) <= 3
+        styles = 1 + sum(e.get("text", "").startswith("Trying") for e in got)   # a wider one is tried once at most
+        assert styles <= 2 and calls.count("gate") <= 2
+        assert calls.count("extract") <= 2 * styles and len(searches) <= 3 * styles
         assert not style_graph._saver.storage and not style_graph._paused   # nothing left in memory
         assert ends[0]["type"] == "brief" or not any(showable), "had a confirmed brief, returned an error"
-        if ends[0]["type"] == "brief":
-            rules = ends[0]["brief"]["rules"]
-            assert len(rules) >= stages.CONFIRMED_TO_SHOW and all(len(r["sources"]) >= 2 for r in rules)
-            assert not questions or store.get_alias(style_graph._alias({"typed": typed})) is None   # an answer is one person's, not everyone's
+        if ends[0]["type"] == "error":   # unsafe, not about clothes after a question, or a service that is down
+            assert ends[0]["message"] in (harness.CANT_HELP, stages.NOT_A_STYLE, BUSY.message)
+        else:
+            rules, note = ends[0]["brief"]["rules"], ends[0]["brief"]["note"]
+            assert all(len(r["sources"]) >= 2 for r in rules)
+            thin = len(rules) < stages.CONFIRMED_TO_SHOW
+            assert bool(note) == (styles == 2 or thin) and ("your own words" in note) == thin   # and the user is told
+            if questions or note:   # an answer is one person's, and a weak round may be bad luck: neither is remembered
+                assert store.get_alias(style_graph._alias({"typed": typed})) is None
 
 
 # --- Dress graph -----------------------------------------------------------
 
 CATS = ["top", "bottom", "onepiece", "outerwear", "shoes", "accessory"]
-wardrobes = st.lists(st.sampled_from(CATS), min_size=1, max_size=9).map(
-    lambda cats: [{"id": f"g{n}", "category": c, "type": f"{c} {n}", "colour": "black"} for n, c in enumerate(cats)])
+wardrobes = st.lists(st.tuples(st.sampled_from(CATS), st.sampled_from(["black", "red"])), min_size=1, max_size=9).map(
+    lambda pieces: [{"id": f"g{n}", "category": c, "type": f"{c} {n}", "colour": hue} for n, (c, hue) in enumerate(pieces)])
 ids = st.sampled_from([*(f"g{n}" for n in range(9)), "ghost"])
 answers = st.lists(st.lists(ids, max_size=5), max_size=4).map(lambda looks: OutfitSet.model_validate(
     {"outfits": [{"name": "L", "why": "", "missing": "", "item_ids": i} for i in looks]}))
@@ -138,16 +146,26 @@ checks = st.lists(st.fixed_dictionaries({"outfit": st.integers(-1, 6), "reason":
 
 @many
 @given(garments=wardrobes, needs=st.sampled_from(["", "show my arms"]), said=st.sampled_from(["", "goth, no jeans"]),
-       data=st.data())
-def test_dress_loop_never_loses_a_good_outfit(garments, needs, said, data):
+       refuses=st.sampled_from([[], ["red"]]), data=st.data(),
+       added=st.sampled_from([BUSY, Wishes(wants=[], refuses=[]), Wishes(wants=[], refuses=["red"]), Wishes(wants=["red"], refuses=[])]))
+def test_dress_loop_never_loses_a_good_outfit(garments, needs, said, refuses, added, data):
     with pytest.MonkeyPatch.context() as mp:
-        req = ComposeRequest.model_validate({"brief": BRIEF, "garments": garments, "context": needs, "said": said})
+        req = ComposeRequest.model_validate({"brief": BRIEF | {"refuses": refuses}, "garments": garments, "context": needs,
+                                             "said": said})
+        if needs and added is not BUSY:   # what they wrote under the brief is newer than the brief
+            refuses = [] if added.wants else added.refuses or refuses
+        red = {g["id"]: g["category"] for g in garments if refuses and g["colour"] == "red"}
+        allowed = {g["category"] for g in garments if g["id"] not in red}
+        needed = set() if "onepiece" in allowed or {"top", "bottom"} <= allowed else {"top", "bottom", "onepiece"} - allowed
         first = []
 
         def script(stage):
+            if stage == "wishes":
+                return added
             out = data.draw(st.one_of(checks if stage == "needs" else answers, st.just(BUSY)), label=stage)
             if stage == "compose" and out is not BUSY:
-                first.extend(o for o in out.outfits if not stages.outfit_problems(OutfitSet(outfits=[o]), req))
+                usable = req.model_copy(update={"garments": [g for g in req.garments if g.id not in red or g.category in needed]})
+                first.extend(o for o in out.outfits if not stages.outfit_problems(OutfitSet(outfits=[o]), usable))
             return out
 
         calls = play(mp, script)
@@ -155,12 +173,18 @@ def test_dress_loop_never_loses_a_good_outfit(garments, needs, said, data):
             made = asyncio.run(dress_graph.dress(req)).outfits
         except AgentError:
             made = None
-        assert len(calls) <= 4
+        assert len(calls) <= 5
+        cats = {g["category"] for g in garments}
+        if "onepiece" in cats or {"top", "bottom"} <= cats:
+            assert made or calls[-1] == "compose", "only a model that is down leaves someone with nothing to wear"
         if first:
             assert made, "had a wearable outfit, returned an error"
         if made:
             assert 1 <= len(made) <= 3 and len({frozenset(o.item_ids) for o in made}) == len(made)
             assert not stages.outfit_problems(OutfitSet(outfits=made), req)
+            for o in made:   # a refused piece is worn only when no outfit is possible without one, and it says so
+                worn = [i for i in o.item_ids if i in red]
+                assert all(red[i] in needed for i in worn) and (not worn or "ruled out" in o.why)
 
 
 # --- Week planner ----------------------------------------------------------

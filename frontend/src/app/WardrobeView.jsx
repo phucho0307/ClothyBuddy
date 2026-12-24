@@ -11,6 +11,8 @@ const CATEGORIES = [
   ['outerwear', 'Outerwear'], ['shoes', 'Shoes'], ['accessory', 'Accessories'],
 ]
 
+const BUSY_WAIT = 20000   // ms; the free AI models count requests per minute
+
 async function label(garment) {
   const { is_clothing: _, ...tags } = await tagGarment(await shrink(toBlob(garment.image), 512))
   await store.put('garments', { ...garment, ...tags })
@@ -25,31 +27,50 @@ export default function WardrobeView({ garments, person, wear, reload, goToStyle
   const [chosen, setChosen] = useState(null)   // a Set while selecting, else null
   const [deleting, setDeleting] = useState(false)
 
-  // Runs three at a time; one failure never stops the rest.
+  // Runs three at a time; one failure never stops the rest. What a busy service turned away is tried
+  // again at the end, one by one, for as long as that gets any further.
   const process = async (items, work) => {
     if (!items.length) return
-    const queue = [...items]
     const problems = new Set()
+    const pass = async (queue, workers) => {
+      const busy = []
+      const worker = async () => {
+        while (queue.length) {
+          const item = queue.shift()
+          const problem = await work(item).then(() => null, e => e)
+          if (problem?.status === 503) busy.push({ item, problem })
+          else setProgress(p => ({ ...p, done: p.done + 1 }))
+          if (problem && problem.status !== 503) problems.add(problem.message)
+          await reload()
+        }
+      }
+      await Promise.all(Array.from({ length: workers }, worker))
+      return busy
+    }
     setError('')
     setProgress({ done: 0, total: items.length })
-    const worker = async () => {
-      while (queue.length) {
-        try { await work(queue.shift()) } catch (e) { problems.add(e.message) }
-        setProgress(p => ({ ...p, done: p.done + 1 }))
-        await reload()
-      }
+    let busy = await pass([...items], 3)
+    while (busy.length) {
+      await new Promise(resolve => setTimeout(resolve, BUSY_WAIT))
+      const still = await pass(busy.map(b => b.item), 1)
+      if (still.length === busy.length) problems.add(still[0].problem.message)
+      busy = still.length === busy.length ? [] : still
     }
-    await Promise.all([worker(), worker(), worker()])
     setProgress(null)
     setError([...problems].join(' '))
   }
 
-  const add = (files) => process(files, async (file) => {
-    const image = await toStored(await shrink(file, 1024))
-    const garment = { id: store.newId(), added: Date.now(), image }
-    await store.put('garments', garment)   // saved first, so a failed label loses nothing
-    await label(garment)
-  })
+  const add = (files) => {
+    const saved = new Map()   // so a photo that is read twice is still added once
+    return process(files, async (file) => {
+      if (!saved.has(file)) {
+        const garment = { id: store.newId(), added: Date.now(), image: await toStored(await shrink(file, 1024)) }
+        await store.put('garments', garment)   // saved first, so a failed label loses nothing
+        saved.set(file, garment)
+      }
+      await label(saved.get(file))
+    })
+  }
 
   const guard = async (work) => {
     setError('')
@@ -240,7 +261,7 @@ function Editor({ garment, onClose, onSave, onDelete }) {
   useEffect(() => { ref.current.showModal() }, [])
   const submit = (e) => {
     e.preventDefault()
-    onSave({ detail: '', ...garment, ...Object.fromEntries(new FormData(e.target)) })
+    onSave({ ...garment, ...Object.fromEntries(new FormData(e.target)) })
   }
   return (
     <dialog ref={ref} className="sheet" onClose={onClose} aria-label="Edit item">
@@ -254,6 +275,7 @@ function Editor({ garment, onClose, onSave, onDelete }) {
         <label className="field">Item<input spellCheck name="type" defaultValue={garment.type} required maxLength={80} /></label>
         <label className="field">Colour<input spellCheck name="colour" defaultValue={garment.colour} required maxLength={60} /></label>
         <label className="field">Fabric<input spellCheck name="fabric" defaultValue={garment.fabric} maxLength={60} /></label>
+        <label className="field">Detail<input spellCheck name="detail" defaultValue={garment.detail} maxLength={120} /></label>
         <label className="field">Warmth
           <select name="warmth" defaultValue={garment.warmth || 'medium'}>
             <option value="light">Light</option><option value="medium">Medium</option><option value="warm">Warm</option>

@@ -30,19 +30,20 @@ npm test
 
 ## Architecture
 
-- `backend/agent/style_graph.py`: LangGraph for researching a style. Junk guard, gate (style / vague / nonsense / unsafe), one clarifying question via `interrupt`, then search, store, retrieve, check, one follow-up search. Uses web, never wardrobe.
-- `backend/agent/dress_graph.py`: LangGraph for building outfits. Filter wardrobe to the brief, compose, check (plus a model check against the person's needs, which outrank the brief), one repair, score. No web, no checkpointer.
+- `backend/agent/style_graph.py`: LangGraph for researching a style. Junk guard, gate (style / vague / nonsense / unsafe), one clarifying question via `interrupt`, then search, store, retrieve, check, one follow-up search, and once the same for a wider style. Uses web, never wardrobe.
+- `backend/agent/dress_graph.py`: LangGraph for building outfits. Read words added under the brief, filter the wardrobe (code takes out what the person refuses), compose, check (plus a model check against the person's needs, which outrank the brief), one repair, score. No web, no checkpointer.
 - `backend/agent/plan.py`: week planner. A week of events (work 9–5, leg day...) + wardrobe -> one outfit per event in one call; code checks completeness and that tops/bottoms aren't worn two days running. No web, nothing stored.
 - `backend/agent/stages.py`: prompts and the code that checks model output (quotes, two-site rule, outfit checks). `knowledge.py`: chunking, embeddings and retrieval over public pages (sqlite-vec).
 - `backend/agent/harness.py`: `Run`, which wraps every model, embedding and search call.
 - `backend/agent/schemas.py`: typed contracts. `store.py`: SQLite for briefs, aliases, rule feedback, daily spend and content-free traces.
 - `backend/routers/agent.py`: HTTP layer. `/brief` and `/answer` stream newline-delimited JSON; the rest are plain JSON.
-- `backend/evals/`: live evals (`python -m evals.run gate|compose|styles`); they spend real API calls.
+- `backend/evals/`: live evals (`python -m evals.run gate|compose|styles|e2e`); they spend real API calls. `e2e` goes from a typed text to finished outfits.
 - `frontend/src/app/store.js`: IndexedDB and backup. `client.js`: API calls. `StyleView`, `WardrobeView`, `PlanView`, `LooksView`: the four tabs. The week plan lives in IndexedDB `kv` under `plan`.
 
 Rules to keep:
 - **Wardrobe, photos and saved looks stay on the device.** The server never stores them; `agent.db` holds only public style briefs and a daily spend total.
 - **The stage that reads the web never sees a wardrobe or photo**, and the stages that do have no web access.
+- **Always return outfits.** Refuse only unsafe text, keyboard mash, text still not about clothes after one question, or a wardrobe that can't make one outfit.
 - Every model or search call goes through `Run`, which enforces call and spend caps in code. Logs never contain content.
 - A style rule is shown only if 2+ separate sites back it; briefs are cached only when verified.
 - `truststore` must be injected before other imports in `main.py`; some machines intercept TLS.

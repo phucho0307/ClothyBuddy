@@ -22,7 +22,7 @@ limiter = Limiter(key_func=get_remote_address)
 
 log = logging.getLogger("agent")
 
-MAX_RENDER_GARMENTS = 8
+MAX_RENDER_GARMENTS = stages.MAX_PIECES
 
 
 async def _read(file: UploadFile, label: str) -> tuple[bytes, str]:

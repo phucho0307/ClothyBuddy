@@ -2,10 +2,14 @@
 
     guard -> alias -> gate -> (clarify -> gate) -> lookup -> research -> check -> (more -> check) -> finish
 
-It sees only public text, never a wardrobe. It may pause once, at clarify, to
-ask the user one question; paused runs live in process memory only and are
-dropped after PAUSE_MINUTES. Only a short name for a style ("dark academia") is
-ever remembered, never an answer or a personal detail. A brief is only built from rules whose quotes two independent sites contain.
+A style too few sites cover goes back to lookup once, as the wider style it belongs to. When that
+fails too, the brief says so and has only the rules that were confirmed, or none: the outfits then
+follow the person's own words.
+
+It sees only public text, never a wardrobe. It may pause once, at clarify, to ask the user one
+question; paused runs live in process memory only and are dropped after PAUSE_MINUTES. Only a short
+name for a style ("dark academia") is ever remembered, never an answer or a personal detail. A brief
+is only built from rules whose quotes two independent sites contain.
 """
 
 import asyncio
@@ -31,6 +35,8 @@ from config import settings
 PAUSE_MINUTES = 15
 MAX_RULES = 12
 MAX_SHORTCUT_WORDS = 5   # longer texts never repeat, and may say something personal
+MAX_CALLS = 26           # the gate, then two styles of two rounds each is 19; the rest is for retries
+NOTHING = DraftBrief(summary="", palette=[], rules=[], follow_up_query="").model_dump()
 
 
 @dataclass
@@ -46,8 +52,9 @@ class State(TypedDict, total=False):
     question: str
     options: list[str]
     style: str        # standard style name from the gate
+    broader: str      # the wider style to try, once, if that one can't be confirmed
     wear: str         # men, women or both, from first launch
-    needs: str        # the asker's own details; returned with the brief, never stored
+    mine: dict        # the asker's own needs, wants and refusals, and a note to them; never stored
     month: str
     round: int
     sources: list[dict]
@@ -69,30 +76,36 @@ def _rank(style: str, rules: list[Rule]) -> list[Rule]:
 # --- Nodes -----------------------------------------------------------------
 
 async def guard(state: State) -> State:
-    if stages.looks_like_junk(state["text"]):
+    if stages.looks_like_junk(state["typed"]):
         raise AgentError(stages.NOT_A_STYLE, 422)
     return {"month": datetime.now(timezone.utc).strftime("%B %Y"), "round": 0}
 
 
 async def alias(state: State) -> Command:
-    if not state.get("asked") and (style := store.get_alias(_alias(state))):
+    style = None if state.get("asked") else store.get_alias(_alias(state))
+    if style and store.get_brief(style, state["month"]):
         return Command(goto="lookup", update={"style": style})
     return Command(goto="gate")
+
+
+def _look_up(style: str, broader: str, mine: dict) -> Command:
+    return Command(goto="lookup", update={"style": style, "broader": broader if broader != style else "", "mine": mine})
 
 
 async def gate(state: State, runtime: Runtime[Ctx]) -> Command:
     _step("Checking")
     verdict = await stages.gate(runtime.context.run, state["text"])
+    mine = {"needs": verdict.needs, "wants": verdict.wants, "refuses": verdict.refuses}
     if verdict.kind in ("vague", "nonsense") and state.get("picked"):   # we offered it, so it is a style
-        return Command(goto="lookup", update={"style": state["picked"], "needs": ""})
+        return _look_up(state["picked"], stages.ASK_OPTIONS[0], mine)
     if verdict.kind == "style":
-        return Command(goto="lookup", update={"style": verdict.style, "needs": verdict.needs})
+        return _look_up(verdict.style, verdict.broader, mine)
     if verdict.kind == "unsafe":
         raise AgentError(CANT_HELP, 422)
     if not state.get("asked"):   # vague, or not understood: ask before turning anyone away
         return Command(goto="clarify", update={"question": verdict.question, "options": verdict.options})
     if verdict.kind == "vague":   # "anything", "you pick": then pick the likeliest
-        return Command(goto="lookup", update={"style": store.norm(verdict.options[0]), "needs": verdict.needs})
+        return _look_up(store.norm(verdict.options[0]), stages.ASK_OPTIONS[0], mine)
     raise AgentError(stages.NOT_A_STYLE, 422)
 
 
@@ -105,12 +118,19 @@ async def clarify(state: State) -> State:
 
 async def lookup(state: State) -> Command:
     if cached := store.get_brief(state["style"], state["month"]):
-        brief = cached.model_copy(update={"rules": _rank(cached.style, cached.rules),
-                                          "needs": state.get("needs", "")})
+        brief = cached.model_copy(update={"rules": _rank(cached.style, cached.rules), **state.get("mine", {})})
         return Command(goto=END, update={"brief": brief.model_dump()})
     if not settings.tavily_api_key:
         raise AgentError("Web search isn’t set up. Add TAVILY_API_KEY to backend/.env.", 503)
     return Command(goto="research")
+
+
+def _widen(state: State) -> Command:
+    """Too few sites cover this style: start over, once, from the wider one it belongs to."""
+    style, broader = state["style"], state["broader"]
+    _step(f"Trying {broader}")
+    mine = state["mine"] | {"note": f"Couldn’t confirm “{style}”, so this is {broader}."}
+    return Command(goto="lookup", update={"style": broader, "broader": "", "best": {}, "mine": mine})
 
 
 async def _gather(run: Run, style: str, queries: list[str]) -> None:
@@ -126,22 +146,26 @@ async def _gather(run: Run, style: str, queries: list[str]) -> None:
         await knowledge.ingest(run, style, pages)
 
 
-async def research(state: State, runtime: Runtime[Ctx]) -> State:
+async def research(state: State, runtime: Runtime[Ctx]) -> Command:
     run, style, month = runtime.context.run, state["style"], state["month"]
-    problem = AgentError(f"Nothing useful came up for “{style}”. Try different words.", 404)
+    down = None
     if not knowledge.has_enough(style):
         try:
             await _gather(run, style, [f"{style} style outfits trend {month}",
                                        f"{style} fashion guide key garments fabrics silhouette"])
         except AgentError as exc:   # pages saved earlier may still be enough
-            problem = exc
+            down = exc
     else:
         _step("Reading saved research")
     sources = await knowledge.retrieve(run, style)
     if not sources:
-        raise problem
+        if state["broader"]:
+            return _widen(state)
+        if down:
+            raise down
+        return Command(goto="finish", update={"best": {"draft": NOTHING, "sources": []}})
     draft = await stages.extract(run, style, month, sources)
-    return {"sources": sources, "draft": draft.model_dump(), "round": 1}
+    return Command(goto="check", update={"sources": sources, "draft": draft.model_dump(), "round": 1})
 
 
 async def check(state: State) -> Command:
@@ -168,13 +192,16 @@ async def more(state: State, runtime: Runtime[Ctx]) -> State:
     return {"sources": sources, "draft": draft.model_dump(), "round": 2}
 
 
-async def finish(state: State) -> State:
+async def finish(state: State) -> Command:
     style, best = state["style"], state["best"]
     draft, pages = DraftBrief.model_validate(best["draft"]), best["sources"]
     # Never guess: only rules that two independent sites back are shown.
     rules = [r for r in stages.check_rules(draft, pages) if len(r.sources) >= 2]
+    mine = state["mine"]
     if len(rules) < stages.CONFIRMED_TO_SHOW:
-        raise AgentError(f"Couldn’t confirm “{style}” from enough sites. Try a better-known name.", 404)
+        if state["broader"]:
+            return _widen(state)
+        mine = mine | {"note": "Few sites cover this style, so these follow your own words."}
     rules = _rank(style, rules)[:MAX_RULES]
     used = sorted({i for r in rules for i in r.sources})
     renumber = {old: new for new, old in enumerate(used)}
@@ -187,11 +214,12 @@ async def finish(state: State) -> State:
     )
     if brief.verified:
         store.put_brief(brief)
-        # A shortcut past the gate would lose the asker's details, and would turn one person's
-        # answer ("something nice" -> goth) into everyone's.
-        if not state.get("needs") and not state.get("asked") and len(state["typed"].split()) <= MAX_SHORTCUT_WORDS:
+        # A shortcut past the gate would lose the asker's details ("goth no neon"), and would turn one
+        # person's answer ("something nice" -> goth) into everyone's.
+        personal = any(mine.values()) or state["asked"]
+        if not personal and len(state["typed"].split()) <= MAX_SHORTCUT_WORDS:
             store.put_alias(_alias(state), style)
-    return {"brief": brief.model_copy(update={"needs": state.get("needs", "")}).model_dump()}
+    return Command(goto=END, update={"brief": brief.model_copy(update=mine).model_dump()})
 
 
 def _build():
@@ -203,13 +231,11 @@ def _build():
     g.add_edge(START, "guard")
     g.add_edge("guard", "alias")
     g.add_edge("clarify", "gate")
-    g.add_edge("research", "check")
     g.add_edge("more", "check")
-    g.add_edge("finish", END)
     return g
 
 
-# alias, gate, lookup and check route themselves with Command(goto=...).
+# The other nodes route themselves with Command(goto=...).
 _saver = InMemorySaver()
 graph = _build().compile(checkpointer=_saver)
 _paused: dict[str, float] = {}   # thread -> when it paused
@@ -226,7 +252,7 @@ async def _drive(start, thread: str) -> AsyncIterator[dict]:
     config = {"configurable": {"thread_id": thread}}
     paused = False
     try:
-        async for mode, chunk in graph.astream(start, config, context=Ctx(Run("style", 16, 90_000)),
+        async for mode, chunk in graph.astream(start, config, context=Ctx(Run("style", MAX_CALLS, 90_000)),
                                                stream_mode=["custom", "updates"]):
             if mode == "custom":
                 yield chunk

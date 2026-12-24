@@ -15,7 +15,7 @@ async function send(path, options) {
   if (res.status === 429 && !/\.$/.test(detail || '')) {
     throw new Error('You’ve hit the hourly limit. Try again later.')
   }
-  throw new Error(typeof detail === 'string' ? detail : 'Something broke. Try again.')
+  throw Object.assign(new Error(typeof detail === 'string' ? detail : 'Something broke. Try again.'), { status: res.status })
 }
 
 const json = (body) => ({
