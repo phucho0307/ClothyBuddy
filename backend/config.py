@@ -15,13 +15,16 @@ class Settings(BaseSettings):
         "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash",
         "gemini-3.5-flash-lite", "gemini-2.5-flash",
     ]
-    # Putting outfits together needs the most taste and few calls, so the best free model goes first
-    # (20 free requests a day; a dressing takes 1 or 2). "groq/" models are skipped without a Groq key.
-    agent_dress_models: list[str] = [
-        "gemini-4-hydrogen", "groq/openai/gpt-oss-120b", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
-        "gemini-2.5-flash",
+    # Looking at photos. Not with Gemini's best: a full wardrobe would use up the day's 20 requests, which
+    # picking outfits needs more.
+    agent_tag_models: list[str] = [
+        "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-3.5-flash-lite",
     ]
-    groq_api_key: str = ""
+    # Putting outfits together needs the most taste and few calls, so the best free model goes first
+    # (20 free requests a day; a dressing takes 1 or 2).
+    agent_dress_models: list[str] = [
+        "gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash",
+    ]
     agent_image_model: str = "gemini-3.1-flash-lite-image"
     # Knowledge store: vectors for public web text only.
     embed_model: str = "gemini-embedding-001"

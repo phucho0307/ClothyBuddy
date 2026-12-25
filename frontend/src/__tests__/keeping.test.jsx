@@ -16,7 +16,7 @@ vi.mock('../app/images.js', async (original) => ({
 
 const NIGHT = { name: 'Night walk', item_ids: ['t', 'b'], why: 'Dark.', missing: '' }
 const press = (user, name) => user.click(screen.getByRole('button', { name }))
-const pieces = () => screen.getAllByRole('button', { name: /^Change / }).map(b => b.getAttribute('aria-label'))
+const pieces = () => screen.getAllByRole('button', { name: /^View black / }).map(b => b.getAttribute('aria-label'))
 const eventForm = async (user, title, start, end) => {
   await user.type(screen.getByLabelText('What'), title)
   if (start) fireEvent.change(screen.getByLabelText('From'), { target: { value: start } })
@@ -125,16 +125,34 @@ it('puts the tab in the address, so Back works', async () => {
 })
 
 describe('changing an outfit by hand', () => {
+  it('shows the piece that was pressed, and other clothes only after Swap', async () => {
+    await dressed()
+    await press(user, 'View black trousers')
+    const piece = within(screen.getByRole('dialog', { name: 'black trousers' }))
+    expect(piece.getByRole('img', { name: 'black trousers' })).toBeInTheDocument()
+    expect(piece.queryByRole('button', { name: 'black jeans' })).toBeNull()
+
+    await press(user, 'Swap')
+    const others = within(screen.getByRole('dialog', { name: 'Swap black trousers for' }))
+    expect(others.getAllByRole('listitem')).toHaveLength(1)   // the jeans: no tops, and not the trousers again
+    await press(user, 'Close')
+    expect(pieces()).toEqual(['View black jumper', 'View black trousers'])
+
+    await press(user, 'View black jumper')
+    expect(screen.getByRole('button', { name: 'Nothing to swap with' })).toBeDisabled()
+  })
+
   it('hides a picture of other clothes until they are back or drawn', async () => {
     let drawn
     await dressed()
     routes.render = (o) => { drawn = o.body.get('names'); return reply({ image: 'aW1n', mime: 'image/png' }) }
     const swap = async (from, to) => {
-      await press(user, `Change black ${from}`)
+      await press(user, `View black ${from}`)
+      await press(user, 'Swap')
       await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: `black ${to}` }))
     }
     await swap('trousers', 'jeans')
-    expect(pieces()).toEqual(['Change black jumper', 'Change black jeans'])
+    expect(pieces()).toEqual(['View black jumper', 'View black jeans'])
     expect(screen.queryByAltText('Night walk')).toBeNull()
     expect(screen.queryByText('Dark.')).toBeNull()
 
@@ -153,7 +171,7 @@ describe('changing an outfit by hand', () => {
     await dressed()
     await press(user, 'Save')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Saved' })).toBeDisabled())
-    await press(user, 'Change black trousers')
+    await press(user, 'View black trousers')
     await press(user, 'Take off')
     await waitFor(async () => expect((await store.all('looks'))[0].item_ids).toEqual(['t']))
 

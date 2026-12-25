@@ -13,8 +13,11 @@ const BUSY_WAIT = 20000   // ms; the free AI models count requests per minute
 
 async function label(garment) {
   const { is_clothing: _, ...tags } = await tagGarment(await shrink(toBlob(garment.image), 512))
-  await store.change('garments', garment.id, g => ({ ...g, ...tags }))
+  // One labelled before fits were keeps the rest of its label, which may have been corrected by hand.
+  await store.change('garments', garment.id, g => ({ ...g, ...(g.category ? { fit: tags.fit, detail: tags.detail } : tags) }))
 }
+
+const unlabelled = (g) => !g.category || (!g.fit && !['shoes', 'accessory'].includes(g.category))
 
 export default function WardrobeView({ garments, person, wear, reload, tell, goToStyle }) {
   const [progress, setProgress] = useState(null)   // { done, total }
@@ -98,7 +101,7 @@ export default function WardrobeView({ garments, person, wear, reload, tell, goT
   }, 'garments')
 
   const available = garments.filter(g => !g.away).length   // set-aside clothes count as not there
-  const unread = progress ? [] : garments.filter(g => !g.category)
+  const unread = progress ? [] : garments.filter(unlabelled)
   const [shown, kinds, showAll] = useKinds(sorted(garments))
 
   const stopSelecting = () => { setChosen(null); setDeleting(false) }
@@ -250,6 +253,12 @@ function Editor({ garment, onClose, onSave, onDelete }) {
           <label className="field">Colour<input spellCheck name="colour" defaultValue={garment.colour} required maxLength={60} /></label>
           <label className="field">Fabric<input spellCheck name="fabric" defaultValue={garment.fabric} maxLength={60} /></label>
           <label className="field">Detail<input spellCheck name="detail" defaultValue={garment.detail} maxLength={120} /></label>
+          <label className="field">Fit
+            <select name="fit" defaultValue={garment.fit || ''}>
+              <option value={garment.fit === 'none' ? 'none' : ''}>–</option>
+              <option value="fitted">Fitted</option><option value="regular">Regular</option><option value="loose">Loose</option>
+            </select>
+          </label>
           <label className="field">Warmth
             <select name="warmth" defaultValue={garment.warmth || 'medium'}>
               <option value="light">Light</option><option value="medium">Medium</option><option value="warm">Warm</option>

@@ -8,20 +8,18 @@ trace table, never content.
 
 import asyncio
 import base64
-import io
 import logging
 import re
 import time
 from collections import deque
-from typing import NamedTuple, TypeVar
+from typing import TypeVar
 
 import httpx
 from google import genai
 from google.genai import errors, types
-from PIL import Image, ImageOps
 from pydantic import BaseModel, ValidationError
 
-from agent import store
+from agent import photos, store
 from config import settings
 
 log = logging.getLogger("agent")
@@ -33,7 +31,6 @@ TEXT_PRICES = {
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-2.5-flash": (0.30, 2.50),
-    "groq/openai/gpt-oss-120b": (0.33, 0.71),   # https://console.groq.com/docs/model/openai/gpt-oss-120b
 }
 IMAGE_PRICES = {  # USD per 1K image
     "gemini-3.1-flash-lite-image": 0.0336,
@@ -55,13 +52,9 @@ class AgentError(Exception):
         self.message, self.status = message, status
 
 
-def _small_jpeg(data: bytes) -> bytes:
-    """Cloudflare only accepts reference images under 512x512."""
-    img = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("RGB")
-    img.thumbnail((511, 511))
-    out = io.BytesIO()
-    img.save(out, "JPEG", quality=92)
-    return out.getvalue()
+def on_cloudflare() -> bool:
+    """Whether Cloudflare draws the pictures. Without its keys Gemini does."""
+    return bool(settings.cloudflare_account_id and settings.cloudflare_api_token)
 
 
 CANT_HELP = "Can’t help with that one. Try a clothing style."
@@ -96,6 +89,12 @@ def _why(exc: errors.APIError) -> str:
     if exc.code == 429 and re.search(r"per ?day", str(exc), re.I):
         return USED_UP
     return f"HTTP {exc.code}"
+
+
+def _flagged(error: str) -> bool:
+    """Cloudflare's filter refused the picture it drew, which happens to ordinary clothes too. A prompt
+    it calls NSFW has the same code, but would only be refused again."""
+    return bool(re.search(r'"code":\s*3030\b', error)) and "flagged" in error and "NSFW" not in error
 
 
 def _client() -> genai.Client:
@@ -133,38 +132,17 @@ class _Pace:
 _embed_pace = _Pace()
 
 
-def _least_thinking(model: str) -> types.ThinkingConfig:
-    """The least each model accepts: someone is waiting, and thinking adds billed tokens.
+def _thinking(model: str, careful: bool = False) -> types.ThinkingConfig:
+    """The least each model accepts: someone is waiting, and thinking adds billed tokens. When `careful`, the
+    best model gets a level more: https://artificialanalysis.ai/models/gemini-4-hydrogen has it at 22 on low, 36 on medium.
     2.5 takes a budget, later models a level, and only the small ones go down to minimal."""
     if model.startswith("gemini-2"):
         return types.ThinkingConfig(thinking_budget=0)
-    return types.ThinkingConfig(thinking_level="minimal" if "-lite" in model else "low")
+    return types.ThinkingConfig(thinking_level="minimal" if "-lite" in model else "medium" if careful else "low")
 
 
-GROQ = "groq/"   # prefix of models served by Groq instead of Google
-
-
-def _strict(schema: type[BaseModel]) -> dict:
-    """The schema as Groq's strict mode wants it: every field required, no others allowed."""
-    def close(node):
-        if isinstance(node, dict):
-            if node.get("type") == "object":
-                node.update(required=list(node["properties"]), additionalProperties=False)
-            node.pop("default", None)
-            for child in node.values():
-                close(child)
-        elif isinstance(node, list):
-            for child in node:
-                close(child)
-        return node
-    return close(schema.model_json_schema())
-
-
-class Reply(NamedTuple):
-    text: str
-    tokens_in: int
-    tokens_out: int
-    blocked: bool = False   # refused by the provider's safety filter
+# Added when a picture is flagged. It changes the pose and the place: the clothes must stay true.
+CALMER = "Relaxed standing pose in front of a plain studio wall."
 
 
 class Run:
@@ -210,49 +188,10 @@ class Run:
         except Exception as exc:  # the SDK's transport errors differ between versions
             raise ModelDown(type(exc).__name__) from exc
 
-    async def _gemini(self, model: str, contents: list, schema: type[BaseModel], system: str,
-                      timeout_s: int) -> Reply:
-        config = types.GenerateContentConfig(
-            system_instruction=system,
-            response_mime_type="application/json",
-            response_schema=schema,
-            thinking_config=_least_thinking(model),
-        )
-        res = await self._call(model, contents, config, timeout_s)
-        use = res.usage_metadata or types.GenerateContentResponseUsageMetadata()
-        return Reply(res.text or "", use.prompt_token_count or 0,
-                     (use.candidates_token_count or 0) + (use.thoughts_token_count or 0), _blocked(res))
-
-    async def _groq(self, model: str, contents: list[str], schema: type[BaseModel], system: str,
-                    timeout_s: int) -> Reply:
-        self._admit()
-        body = {
-            "model": model.removeprefix(GROQ),
-            # Groq advises against system prompts for these models.
-            "messages": [{"role": "user", "content": "\n\n".join([system, *contents])}],
-            "reasoning_effort": "low", "include_reasoning": False,
-            "response_format": {"type": "json_schema", "json_schema": {
-                "name": schema.__name__, "strict": True, "schema": _strict(schema)}},
-        }
-        try:
-            async with httpx.AsyncClient(timeout=timeout_s) as http:
-                res = await http.post("https://api.groq.com/openai/v1/chat/completions", json=body,
-                                      headers={"Authorization": f"Bearer {settings.groq_api_key}"})
-        except httpx.HTTPError as exc:
-            raise ModelDown(type(exc).__name__) from exc
-        if res.status_code != 200:
-            daily = res.status_code == 429 and re.search(r"per ?day", res.text, re.I)
-            raise ModelDown(USED_UP if daily else f"HTTP {res.status_code}", res.status_code)
-        data = res.json()
-        use = data.get("usage") or {}
-        return Reply(data["choices"][0]["message"].get("content") or "", use.get("prompt_tokens", 0),
-                     use.get("completion_tokens", 0))
-
     async def ask(self, stage: str, contents: list, schema: type[T], system: str, timeout_s: int = 15,
-                  models: list[str] | None = None) -> T:
-        """Get one schema-valid answer, moving to the next model on failure."""
-        chain, failures = [m for m in models or settings.agent_text_models
-                           if settings.groq_api_key or not m.startswith(GROQ)], 0
+                  models: list[str] | None = None, careful: bool = False) -> T:
+        """Get one schema-valid answer, moving to the next model on failure. `careful` is worth a longer wait."""
+        chain, failures = list(models or settings.agent_text_models), 0
         while failures < len(chain):
             alive = [m for m in chain if time.monotonic() - _used_up.get(m, -USED_UP_S) >= USED_UP_S]
             if not alive:
@@ -261,9 +200,12 @@ class Run:
             if failures:
                 await asyncio.sleep(min(2 ** (failures - 1), 8))   # 1, 2, 4, 8 s: let a busy service recover
             started = time.monotonic()
+            config = types.GenerateContentConfig(
+                system_instruction=system, response_mime_type="application/json", response_schema=schema,
+                thinking_config=_thinking(model, careful and not failures),
+            )
             try:
-                reply = await (self._groq if model.startswith(GROQ) else self._gemini)(
-                    model, contents, schema, system, timeout_s)
+                res = await self._call(model, contents, config, timeout_s)
             except ModelDown as exc:
                 log.warning("%s/%s model=%s failed: %s", self.name, stage, model, exc)
                 if str(exc) == BAD_KEY:
@@ -271,23 +213,28 @@ class Run:
                 if str(exc) == USED_UP:
                     _used_up[model] = time.monotonic()
                 else:
+                    if exc.code == 503 and not failures and model == settings.agent_dress_models[0]:
+                        chain.insert(1, model)   # the best model is only busy: worth one more try, thinking less
                     failures += 1
                 continue
+            use = res.usage_metadata or types.GenerateContentResponseUsageMetadata()
+            tokens_in = use.prompt_token_count or 0
+            tokens_out = (use.candidates_token_count or 0) + (use.thoughts_token_count or 0)
             rate_in, rate_out = TEXT_PRICES.get(model, UNKNOWN_TEXT)
-            self._record(stage, model, (reply.tokens_in * rate_in + reply.tokens_out * rate_out) / 1e6,
-                         started, reply.tokens_in, reply.tokens_out)
-            if reply.blocked:
+            self._record(stage, model, (tokens_in * rate_in + tokens_out * rate_out) / 1e6,
+                         started, tokens_in, tokens_out)
+            if _blocked(res):
                 log.warning("%s/%s model=%s blocked by safety filter", self.name, stage, model)
                 raise AgentError(CANT_HELP, 422)
             try:
-                return schema.model_validate_json(reply.text)
+                return schema.model_validate_json(res.text or "")
             except ValidationError:
                 log.warning("%s/%s model=%s returned invalid JSON", self.name, stage, model)
                 failures += 1
         raise AgentError("The AI service is busy. Try again in a minute.", 503)
 
     async def draw(self, stage: str, images: list[tuple[bytes, str]], prompt: str) -> tuple[bytes, str]:
-        if settings.cloudflare_account_id and settings.cloudflare_api_token:
+        if on_cloudflare():
             return await self._draw_cloudflare(stage, images, prompt)
         model, started = settings.agent_image_model, time.monotonic()
         contents = [types.Part.from_bytes(data=d, mime_type=m) for d, m in images] + [prompt]
@@ -307,11 +254,11 @@ class Run:
                     return part.inline_data.data, part.inline_data.mime_type or "image/png"
         raise AgentError("No image came back for that photo. Try a clear full-body one.", 422)
 
-    async def _draw_cloudflare(self, stage: str, images: list, prompt: str) -> tuple[bytes, str]:
+    async def _draw_cloudflare(self, stage: str, images: list, prompt: str, again: bool = False) -> tuple[bytes, str]:
         self._admit()
         model, started = settings.cloudflare_image_model, time.monotonic()
-        # At most 4 references. Later items are still named in the prompt.
-        files = {f"input_image_{i}": (f"{i}.jpg", _small_jpeg(d), "image/jpeg")
+        # At most 4 references, each under 512x512. Later items are still named in the prompt.
+        files = {f"input_image_{i}": (f"{i}.jpg", *photos.shrink(d, 511))
                  for i, (d, _) in enumerate(images[:4])}
         try:
             async with httpx.AsyncClient(timeout=90) as http:
@@ -331,7 +278,12 @@ class Run:
                 raise AgentError("Cloudflare rejected the key. Check both values in backend/.env.", 503)
             if res.status_code == 429:
                 raise AgentError("Free pictures are used up or busy. They reset daily.", 503)
-            raise AgentError("Cloudflare couldn't draw this one. Try Redraw.", 502)
+            if _flagged(res.text):
+                if again:
+                    raise AgentError("The image service refused this outfit, often because of a large logo. "
+                                     "Swap a piece and draw again.", 502)
+                return await self._draw_cloudflare(stage, images, f"{prompt} {CALMER}", again=True)
+            raise AgentError("Cloudflare couldn't draw this one. Try again.", 502)
         data = base64.b64decode(res.json()["result"]["image"])
         self._record(stage, model, 0, started)  # the free plan stops instead of billing
         return data, "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"

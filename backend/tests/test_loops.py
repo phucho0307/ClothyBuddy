@@ -5,14 +5,17 @@ end, stay in budget, and never lose a good answer it already had.
     FUZZ=2000 pytest tests/test_loops.py    # a deeper run than the default"""
 
 import asyncio
+import io
 import os
 
 import pytest
 from hypothesis import HealthCheck, given, settings as fuzz, strategies as st
+from PIL import Image
 
-from agent import dress_graph, harness, knowledge, plan, stages, store, style_graph
+from agent import dress_graph, harness, knowledge, photos, plan, stages, store, style_graph
 from agent.harness import AgentError, Run
 from agent.schemas import ComposeRequest, GateVerdict, NeedsCheck, OutfitSet, PlanRequest, PlanSet, Wishes
+from tests.conftest import make_image_bytes
 from tests.test_agent import BRIEF, PAGES, draft, isolated, rule, strong  # noqa: F401 (fixture)
 
 many = fuzz(max_examples=int(os.environ.get("FUZZ", 100)), deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
@@ -23,7 +26,7 @@ def play(monkeypatch, script):
     """`script` maps a stage to a function returning its answer or an error. Counts calls."""
     calls = []
 
-    async def ask(self, stage, contents, schema, system, timeout_s=15, models=None):
+    async def ask(self, stage, contents, schema, system, timeout_s=15, models=None, careful=False):
         calls.append(stage)
         out = script(stage)
         if isinstance(out, Exception):
@@ -113,7 +116,7 @@ def test_style_loop_always_ends_well(data):
         ends = [e for e in got if e["type"] in ("brief", "error")]
         assert len(ends) == 1 and got[-1] is ends[0]
         assert sum(e["type"] == "question" for e in got) <= 1
-        styles = 1 + sum(e.get("text", "").startswith("Trying") for e in got)   # a wider one is tried once at most
+        styles = 1 + sum("Trying" in e.get("text", "") for e in got)   # a wider one is tried once at most
         assert styles <= 2 and calls.count("gate") <= 2
         assert calls.count("extract") <= 2 * styles and len(searches) <= 3 * styles
         assert not style_graph._saver.storage and not style_graph._paused   # nothing left in memory
@@ -218,3 +221,15 @@ def test_plan_never_loses_a_good_look(garments, data):
         assert len(calls) <= 2
         assert {k.event_id for k in made} == dressed
         assert len(made) == len(dressed) and all(not stages.look_problems(k.item_ids, kinds, "") for k in made)
+
+
+# --- Drawing ---------------------------------------------------------------
+
+@many
+@given(size=st.tuples(st.integers(1, 1100), st.integers(1, 1100)), box=st.lists(st.integers(-300, 1300), max_size=5))
+def test_any_box_leaves_a_photo_that_can_be_drawn_from(size, box):
+    photo = (make_image_bytes(size=size), "image/jpeg")
+    cut = photos.cut_out(photo, box)
+    if cut != photo:
+        w, h = Image.open(io.BytesIO(cut[0])).size
+        assert max(w, h) >= photos.MIN_CUT and max(w, h) <= 2 * min(w, h) + 1

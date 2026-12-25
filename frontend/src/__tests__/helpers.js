@@ -4,7 +4,7 @@ import * as store from '../app/store.js'
 
 export const image = { buf: new Uint8Array([1, 2, 3]).buffer, mime: 'image/jpeg' }
 export const garment = (id, category, type) =>
-  ({ id, category, type, colour: 'black', fabric: 'wool', detail: '', warmth: 'warm', added: 1, image })
+  ({ id, category, type, colour: 'black', fabric: 'wool', detail: '', fit: 'regular', warmth: 'warm', added: 1, image })
 
 export const BRIEF = {
   style: 'goth', month: 'December 2026', summary: 'Dark and long.', palette: [{ name: 'black', hex: '#000000' }],

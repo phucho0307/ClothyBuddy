@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as store from './store.js'
 import { planWeek } from './client.js'
 import { pictureOf, useDrawing } from './looks.js'
-import { Grow, Working } from './Controls.jsx'
+import { Grow, Lines, MATCHING, Working } from './Controls.jsx'
 import { Gallery } from './LooksView.jsx'
 import Outfit from './Outfit.jsx'
 import Photo from './Photo.jsx'
@@ -221,7 +221,11 @@ export default function PlanView({ plan: stored, garments, looks: saved, person,
         </form>
       )}
       <div role="status">
-        {busy === 'week' && <Working onStop={() => stop.current.abort()}>Planning {events.length} outfits</Working>}
+        {busy === 'week' && (
+          <Working onStop={() => stop.current.abort()}>
+            <Lines of={[`Picking ${events.length} outfits, wait…`, 'Making sure nothing repeats', ...MATCHING.slice(1)]} />
+          </Working>
+        )}
       </div>
       {error && <p role="alert" className="error">{error}</p>}
 
@@ -350,7 +354,7 @@ function EventSheet({ event, isNew, room, look, garments, saved, busy, error: fa
           ) : (
             <button className="primary wide" onClick={redo} disabled={!!busy || !dressable}>Dress this</button>
           )}
-          <div role="status">{busy === event.id && <Working onStop={onStop}>Picking your clothes</Working>}</div>
+          <div role="status">{busy === event.id && <Working onStop={onStop}><Lines of={MATCHING} /></Working>}</div>
           {failure && <p role="alert" className="error">{failure}</p>}
           {saved.length > 0 && (
             <details ref={choices}>

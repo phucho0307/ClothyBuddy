@@ -166,11 +166,12 @@ summary { cursor: pointer; width: fit-content; padding-block: .3rem; }
 .gone { filter: grayscale(1) brightness(.45); }
 .drawing { position: relative; overflow: hidden; border-radius: var(--r-sm); }
 .drawing .frame { filter: brightness(.4); }
-.drawing p { position: absolute; inset: 0; display: grid; place-content: center; font-weight: 600; }
+.drawing p { position: absolute; inset: 0; display: grid; place-content: center; padding: 1rem; text-align: center; font-weight: 600; }
 .drawing::before { content: ''; position: absolute; inset: 0; z-index: 1; background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / .12) 50%, transparent 70%) 0 0 / 250% 100%; animation: shimmer 1.6s linear infinite; }
 
 .pieces { display: grid; grid-template-columns: repeat(5, minmax(0, 3.75rem)); gap: 4px; }
 .pieces button { position: relative; min-height: 0; aspect-ratio: 3 / 4; padding: 0; border: 0; overflow: hidden; background: var(--raised-2); }
+.pieces button:not(.add) { cursor: zoom-in; }
 .pieces img { width: 100%; height: 100%; object-fit: cover; }
 .pieces button::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .08); transition: box-shadow .15s; }
 .pieces .add { color: var(--dim); background: none; }
@@ -350,6 +351,7 @@ dialog form { display: grid; gap: .9rem; align-content: start; }
 .sheet .outfit { padding: 0; border: 0; background: none; animation: none; }
 .sheet .outfit > * { margin-inline: 0; }
 .sheet .caption h2 { display: none; }   /* already the title */
+.sheet .closeup { max-height: 58dvh; margin-inline: auto; border-radius: var(--r-sm); }
 .sheet .peek { justify-self: center; }
 .sheet .peek .frame { width: auto; max-height: 58dvh; }
 .sheet .outfit .collage { max-height: 40dvh; }
@@ -360,7 +362,7 @@ dialog form { display: grid; gap: .9rem; align-content: start; }
 .editor .foot { grid-column: 1 / -1; }
 .fields { display: grid; align-content: start; gap: .9rem; }
 .fields.rest { grid-template-columns: 1fr 1fr; }
-.fields.rest > :nth-child(n + 3) { grid-column: 1 / -1; }
+.fields.rest > :nth-child(3) { grid-column: 1 / -1; }
 
 .lightbox { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 2rem; display: grid; place-items: center; background: none; border: 0; border-radius: 0; box-shadow: none; overflow: hidden; cursor: zoom-out; }
 .lightbox:not([open]) { display: none; }

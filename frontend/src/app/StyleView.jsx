@@ -5,7 +5,7 @@ import { shrink, toStored } from './images.js'
 import { pictureOf, useDrawing } from './looks.js'
 import Banner from './Banner.jsx'
 import Outfit, { Frame } from './Outfit.jsx'
-import { FileButton, Grow, Working } from './Controls.jsx'
+import { FileButton, Grow, Lines, MATCHING, Working } from './Controls.jsx'
 
 const EXAMPLES = ['Goth', 'Y2K', 'Old money']
 
@@ -76,13 +76,13 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
   // With nothing in the wardrobe there is nothing to dress, so point there instead.
   const research = (text) => available.length === 0 ? setNudged(n => n + 1) : attempt('research', async (signal) => {
     setTyped(text)
-    setStep('Checking')
+    setStep('Getting your vibe')
     setQuestion(null)
     await handle(await researchStyle(text.trim(), wear, setStep, signal), text.trim(), text.trim(), signal)
   })
 
   const answer = (text) => attempt('research', async (signal) => {
-    setStep('Checking')
+    setStep('Getting your vibe')
     const result = await answerQuestion(question.thread, question.typed, text.trim(), wear, setStep, signal)
     await handle(result, question.typed, `${question.typed}. ${text.trim()}`, signal)
   })
@@ -240,7 +240,7 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
         )}
 
         <div role="status">
-          {busy && busy !== 'research' && <Working onStop={() => stop.current.abort()}>Picking your clothes</Working>}
+          {busy && busy !== 'research' && <Working onStop={() => stop.current.abort()}><Lines of={MATCHING} /></Working>}
         </div>
         {error && <p role="alert" className="error">{error}</p>}
 

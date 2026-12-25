@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react'
+
 // A button that opens the photo or file picker.
 export function FileButton({ children, className = '', disabled, onFiles, ...input }) {
   const pick = (e) => {
@@ -27,6 +29,19 @@ export function Grow({ value, onChange, placeholder, ...rest }) {
                 onChange={e => onChange(e.target.value.replace(/\s*\n\s*/g, ' '))} {...rest} />
     </span>
   )
+}
+
+// What someone reads through a long wait: one line after another, then the last for as long as it takes.
+export const MATCHING = ['Matching your clothes, wait…', 'Trying things on for you', 'Asking the mirror', 'Almost ready, promise']
+const LINE_MS = 8000
+
+export function Lines({ of }) {
+  const [n, setN] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setN(n => n + 1), LINE_MS)
+    return () => clearInterval(timer)
+  }, [])
+  return of[Math.min(n, of.length - 1)]
 }
 
 export function Working({ children, onStop }) {

@@ -63,7 +63,7 @@ describe('Clothy Buddy', () => {
     const body = JSON.parse(sent)
     expect(body.brief.rules.map(r => r.text)).toEqual(['Long velvet coat'])
     expect(body.said).toBe('goth')   // the words as typed, on Redo too
-    expect(Object.keys(body.garments[0]).sort()).toEqual(['category', 'colour', 'detail', 'fabric', 'id', 'type', 'warmth'])
+    expect(Object.keys(body.garments[0]).sort()).toEqual(['category', 'colour', 'detail', 'fabric', 'fit', 'id', 'type', 'warmth'])
 
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(async () => expect((await store.all('looks'))[0]).toMatchObject({ name: 'Night walk', image: { mime: 'image/png' } }))
@@ -226,7 +226,7 @@ describe('Clothy Buddy', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Nothing useful came up.')
   })
 
-  const TAGS = { is_clothing: true, category: 'top', type: 'jumper', colour: 'black', fabric: '', detail: '', warmth: 'warm' }
+  const TAGS = { is_clothing: true, category: 'top', type: 'jumper', colour: 'black', fabric: '', detail: '', fit: 'loose', warmth: 'warm' }
   const photos = (n) => Array.from({ length: n }, (_, i) => new File(['x'], `${i}.jpg`, { type: 'image/jpeg' }))
   let waits
   afterEach(() => { waits?.mockRestore(); waits = null })
@@ -289,11 +289,31 @@ describe('Clothy Buddy', () => {
     await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
     await user.upload(screen.getByLabelText('Add clothes'), new File(['x'], 'a.jpg', { type: 'image/jpeg' }))
     expect(await screen.findByAltText('Not read yet')).toBeInTheDocument()
-    expect(screen.getByRole('alert')).toHaveTextContent('busy')
+    expect(await screen.findByRole('alert')).toHaveTextContent('busy')
 
     routes.tag = () => reply(TAGS)
     await user.click(screen.getByRole('button', { name: 'Read 1 again' }))
     expect(await screen.findByAltText('black jumper')).toBeInTheDocument()
+  })
+
+  it('reads clothes that have no fit yet once more, and keeps what was corrected by hand', async () => {
+    const { fit: _, ...old } = garment('t', 'top', 'sweater')
+    await store.put('garments', { ...old, colour: 'navy' })
+    await store.put('garments', { ...garment('s', 'shoes', 'boots'), fit: undefined })   // shoes have none
+    routes.tag = () => reply({ ...TAGS, detail: 'crew neck, long sleeve' })
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
+    await user.click(await screen.findByRole('button', { name: 'Read 1 again' }))
+    await waitFor(async () => expect(await store.get('garments', 't')).toMatchObject(
+      { colour: 'navy', type: 'sweater', fit: 'loose', detail: 'crew neck, long sleeve' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Read/ })).toBeNull())
+
+    await user.click(screen.getByRole('button', { name: 'navy sweater' }))
+    expect(await screen.findByLabelText('Fit')).toHaveValue('loose')
+    await user.selectOptions(screen.getByLabelText('Fit'), 'Fitted')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(async () => expect((await store.get('garments', 't')).fit).toBe('fitted'))
   })
 
   it('plans a work week from a template and keeps it on the device', async () => {
@@ -315,7 +335,7 @@ describe('Clothy Buddy', () => {
     expect(sent.events).toHaveLength(5)
     expect(sent.events[0]).toMatchObject({ day: 0, start: '09:00', end: '17:00', title: 'Work' })
     expect(sent.vibe).toBe('old money')
-    expect(Object.keys(sent.garments[0]).sort()).toEqual(['category', 'colour', 'detail', 'fabric', 'id', 'type', 'warmth'])
+    expect(Object.keys(sent.garments[0]).sort()).toEqual(['category', 'colour', 'detail', 'fabric', 'fit', 'id', 'type', 'warmth'])
     const saved = await store.get('kv', 'plan')
     expect(Object.keys(saved.looks)).toHaveLength(5)
 

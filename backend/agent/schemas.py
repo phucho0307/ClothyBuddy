@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 Category = Literal["top", "bottom", "onepiece", "outerwear", "shoes", "accessory"]
 Wear = Literal["men", "women", "both"]   # what the user said they wear, on first launch
+Fit = Literal["fitted", "regular", "loose", "none"]
 RuleKind = Literal["garment", "colour", "fabric", "silhouette", "accessory", "avoid"]
 
 
@@ -17,7 +18,11 @@ class GarmentTags(BaseModel):
     type: str = Field(description="Specific type, e.g. 'pleated midi skirt'")
     colour: str
     fabric: str = Field(description="Best guess, e.g. 'velvet', 'denim'")
-    detail: str = Field(description="Pattern, fit or hardware, under 8 words")
+    detail: str = Field(description="What else a stylist would want to know, comma separated, under 15 words: neckline, "
+                                    "sleeve length, rise or length, pattern, logo or print, hardware. Only what it has, "
+                                    "never what it lacks")
+    fit: Fit = Field(description="How close to the body it is cut: fitted hugs it (slim, skinny, stretch), loose hangs "
+                                 "away from it (wide, oversized, baggy, flowing). none for shoes and accessories")
     warmth: Literal["light", "medium", "warm"]
 
 
@@ -157,6 +162,7 @@ class Garment(BaseModel):
     colour: str = Field(max_length=60)
     fabric: str = Field(default="", max_length=60)
     detail: str = Field(default="", max_length=120)
+    fit: Fit = "none"   # also when it was labelled before fits were
     warmth: Literal["light", "medium", "warm"] = "medium"
 
 
@@ -197,6 +203,17 @@ class NeedsCheck(BaseModel):
     cold: bool = Field(default=False, description="Whether SAID, NEEDS or the occasion mention cold, freezing, "
                                                   "snow, rain or winter")
     looks: list[LookCheck] = Field(description="One per outfit")
+
+
+# --- Drawing ---------------------------------------------------------------
+
+class Box(BaseModel):
+    photo: int = Field(description="Photo number")
+    box_2d: list[int] = Field(description="ymin, xmin, ymax, xmax of the garment, each from 0 to 1000")
+
+
+class Boxes(BaseModel):
+    boxes: list[Box]
 
 
 # --- Week plan -------------------------------------------------------------

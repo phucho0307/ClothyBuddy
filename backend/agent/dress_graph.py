@@ -29,12 +29,15 @@ from agent.schemas import ComposeRequest, Garment, NeedsCheck, Outfit, OutfitSet
 from config import settings
 
 MAX_PER_CATEGORY = 20  # the model sees at most this many pieces of each kind
-TIMEOUT_S = 20         # the best model thinks a little before it answers; someone is waiting
+COMPOSE_S = 30         # the best model thinks it through first; leaves time for others if it fails
+TIMEOUT_S = 20         # repair changes little, so it thinks less; someone is waiting
 READ_S = 15            # reading the added words must leave time to pick the clothes
 OUTFITS = 3            # how many to offer when the wardrobe allows it
 
 # Words a rule may use that no garment label does ("neon colours", "loud prints").
 FILLER = {"colour", "print", "pattern", "silhouette", "fabric", "material", "fit", "tone", "shade"}
+# How people say each fit.
+FITS = {"fitted": "fitted tight slim skinny", "loose": "loose baggy oversized relaxed"}
 # Size words match nothing alone: a long sleeve tee is not a long velvet coat.
 SIZES = {"long", "short", "wide", "high", "low", "big", "small", "thick", "thin"}
 
@@ -79,10 +82,11 @@ def _match(worn: list[Garment], want: list[set[str]]) -> list[float]:
     return [max(len(r & label) for label in labels) / len(r) for r in want]
 
 
-def _named(g: Garment, names: list[set[str]]) -> bool:
+def _named(g: Garment, names: list[set[str]], fit: bool = False) -> bool:
     """Only when the label has every word: "athletic shoes" must not rule out leather shoes.
-    The model reads the same words and judges the unclear cases."""
-    label = stages.words(f"{g.type} {g.colour} {g.fabric} {g.detail} {g.category}")
+    The model reads the same words and judges the unclear cases. `fit` is for what the person said: a
+    style that avoids tight clothes must not take them from someone who wants to show muscles."""
+    label = stages.words(f"{g.type} {g.colour} {g.fabric} {g.detail} {g.category} {FITS.get(g.fit, '') if fit else ''}")
     return any(n <= label for n in names)
 
 
@@ -154,28 +158,27 @@ async def fit(state: State) -> State:
     # the style avoids, except the pieces they ask for.
     asked, refused = _names(req.brief.wants), _names(req.brief.refuses)
     want, avoid = _split(req.brief.rules, asked)
-    kept = _without(req.garments, lambda g: _named(g, refused))
-    kept = _without(kept, lambda g: _named(g, avoid) and not _named(g, asked))
+    kept = _without(req.garments, lambda g: _named(g, refused, fit=True))
+    kept = _without(kept, lambda g: _named(g, avoid) and not _named(g, asked, fit=True))
     # What they ask for first, then the best matches, capped per category.
-    kept.sort(key=lambda g: (_named(g, asked), sum(_match([g], want))), reverse=True)
+    kept.sort(key=lambda g: (_named(g, asked, fit=True), sum(_match([g], want))), reverse=True)
     trimmed = [g for category in dict.fromkeys(g.category for g in kept)
                for g in _varied([g for g in kept if g.category == category])[:MAX_PER_CATEGORY]]
     req = req.model_copy(update={"garments": trimmed})
 
     rules = "\n".join(f"- {r.kind}: {r.text}" for r in req.brief.rules)
-    wardrobe = "\n".join(f"{g.id}|{g.category}|{g.colour} {g.type}|{g.fabric}|{g.detail}|{g.warmth}"
-                         for g in trimmed)
-    forced = ", ".join(f"{g.type} ({g.id})" for g in trimmed if _named(g, refused))
+    wardrobe = "\n".join(map(stages.garment_line, trimmed))
+    forced = ", ".join(f"{g.type} ({g.id})" for g in trimmed if _named(g, refused, fit=True))
     prompt = (f"SAID: {req.said or 'nothing more'}\nNEEDS: {req.context or 'none'}\nWEARS: {stages.WEARS[req.wear]}\n"
               + (f"RULED OUT, BUT NO OUTFIT IS POSSIBLE WITHOUT ONE, SO USE IT: {forced}\n" if forced else "") + "\n"
               f"BRIEF: {req.brief.style}\n{req.brief.summary}\n{rules}\n\n"
-              f"GARMENTS (id|category|item|fabric|detail|warmth)\n{wardrobe}")
+              f"GARMENTS {stages.GARMENTS}\n{wardrobe}")
     return {"req": req, "prompt": prompt}
 
 
 async def compose(state: State) -> State:
     result = await state["run"].ask("compose", [state["prompt"]], OutfitSet, stages.COMPOSE_SYSTEM,
-                                    TIMEOUT_S, settings.agent_dress_models)
+                                    COMPOSE_S, settings.agent_dress_models, careful=True)
     return {"result": result}
 
 
@@ -199,15 +202,11 @@ async def _second_look(state: State, result: OutfitSet) -> tuple[OutfitSet, dict
     if not _personal(req) or not outfits:
         return result, {}
 
-    def line(i: str) -> str:
-        g = by_id[i]
-        return f"{i}|{g.category}|{g.colour} {g.type}|{g.fabric}|{g.detail}|{g.warmth}"
-
     looks = "\n".join(f"Outfit {n}: {', '.join(worn)}" for n, worn in outfits.items())
     try:
         verdict = await state["run"].ask(
-            "needs", [f"OCCASION: {req.brief.style}\nSAID: {req.said}\nNEEDS: {req.context or 'none'}\n\n{looks}\n\nWARDROBE (id|category|item|fabric|detail|warmth)\n"
-                      + "\n".join(map(line, by_id))], NeedsCheck, stages.NEEDS_SYSTEM)
+            "needs", [f"OCCASION: {req.brief.style}\nSAID: {req.said}\nNEEDS: {req.context or 'none'}\n\n{looks}\n\nWARDROBE {stages.GARMENTS}\n"
+                      + "\n".join(map(stages.garment_line, req.garments))], NeedsCheck, stages.NEEDS_SYSTEM)
     except AgentError:
         state["run"].skipped("needs")
         return result, None   # a second look is a bonus: never lose good outfits because it failed
@@ -252,10 +251,25 @@ def _possible(garments: list[Garment]) -> int:
     return min(OUTFITS, cats.count("top") * cats.count("bottom") + cats.count("onepiece"))
 
 
+def _same_in_all(outfits: list[Outfit], req: ComposeRequest) -> list[str]:
+    """The one top or bottom that every outfit wears, although there are others to choose from
+    and it isn't what they asked to wear."""
+    if len(outfits) < 2:
+        return []
+    shared = set.intersection(*(set(o.item_ids) for o in outfits))
+    kinds = Counter(g.category for g in req.garments)
+    asked = _names(req.brief.wants)
+    return [f"Every outfit wears {g.type} ({g.id}): give at least one a different {g.category} that suits the needs "
+            "and the occasion, if there is one."
+            for g in req.garments if g.id in shared and g.category in ("top", "bottom") and kinds[g.category] > 1
+            and not _named(g, asked, fit=True)]
+
+
 async def check(state: State) -> Command:
     req = state["req"]
     result, against = await _second_look(state, state["result"])
     problems = stages.outfit_problems(result, req) + [fix for fix, _ in (against or {}).values()]
+    problems += _same_in_all(_valid(result, req), req)
     if (n := len(_valid(result, req))) < (most := _possible(req.garments)):
         problems.append(f"Only {n} of {most} outfits are usable; the wardrobe can make {most} different ones.")
     return Command(goto="repair" if problems else "finish", update={"result": result, "problems": problems, "against": against})
@@ -301,20 +315,21 @@ async def score(state: State) -> State:
     rated = []
     for o in state["result"].outfits:
         worn = [by_id[i] for i in o.item_ids]
-        if forced := " and ".join(g.type for g in worn if _named(g, refused)):
+        if forced := " and ".join(g.type for g in worn if _named(g, refused, fit=True)):
             o = o.model_copy(update={"why": f"You ruled out {forced}, but nothing else you own completes the outfit."})
-        rated.append((o, _match(worn, want), any(_named(g, avoid) and not _named(g, asked) for g in worn)))
+        rated.append((o, _match(worn, want), any(_named(g, avoid) and not _named(g, asked, fit=True) for g in worn)))
     kept = [r for r in rated if not r[2]] or rated
     if not any(m >= .5 for _, match, _ in kept for m in match):   # not the style yet: say what would get them closer
         wanted = next((r.text for r in req.brief.rules if r.kind == "garment"), "")
         kept = [(o.model_copy(update={"missing": o.missing or wanted}), m, a) for o, m, a in kept]
-    best, again, seen = [], [], set()
-    for o, _, _ in sorted(kept, key=lambda r: -sum(r[1])):
-        # Same clothes with other shoes is a weaker third option than a different look.
-        core = frozenset(i for i in o.item_ids if by_id[i].category in ("top", "bottom", "onepiece"))
-        (again if core in seen else best).append(o)
-        seen.add(core)
-    return {"outfits": OutfitSet(outfits=(best + again)[:OUTFITS])}
+    pool, best, worn = [o for o, _, _ in sorted(kept, key=lambda r: -sum(r[1]))], [], Counter()
+    while pool and len(best) < OUTFITS:
+        # The best match that repeats the least of those already chosen: other shoes don't make a new look.
+        core = {id(o): [i for i in o.item_ids if by_id[i].category in ("top", "bottom", "onepiece")] for o in pool}
+        best.append(min(pool, key=lambda o: sum(worn[i] for i in core[id(o)]) / len(core[id(o)])))
+        pool.remove(best[-1])
+        worn.update(core[id(best[-1])])
+    return {"outfits": OutfitSet(outfits=best)}
 
 
 def _build():
@@ -341,6 +356,6 @@ async def dress(req: ComposeRequest) -> OutfitSet:
     short = stages.short_ids([g.id for g in req.garments])
     own = {s: i for i, s in short.items()}
     req = req.model_copy(update={"garments": [g.model_copy(update={"id": short[g.id]}) for g in req.garments]})
-    state = await graph.ainvoke({"run": Run("compose", 12, 40_000, seconds=45), "req": req})
+    state = await graph.ainvoke({"run": Run("compose", 12, 40_000, seconds=65), "req": req})
     return OutfitSet(outfits=[o.model_copy(update={"item_ids": [own[i] for i in o.item_ids]})
                               for o in state["outfits"].outfits])

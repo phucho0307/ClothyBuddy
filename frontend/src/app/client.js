@@ -81,8 +81,8 @@ const share = (garments) => {
 }
 
 // What the server sees of a wardrobe: words only, never photos.
-const words = (garments) => share(garments).map(({ id, category, type, colour, fabric, detail, warmth }) =>
-  ({ id, category, type, colour, fabric, detail, warmth }))
+const words = (garments) => share(garments).map(({ id, category, type, colour, fabric, detail, fit, warmth }) =>
+  ({ id, category, type, colour, fabric, detail, fit: fit || 'none', warmth }))
 
 // `said` is the request as typed: the brief alone would lose wishes like "no jeans".
 export async function composeOutfits(brief, garments, context, wear, said, signal) {
@@ -97,22 +97,20 @@ export async function planWeek(events, garments, keep, vibe, wear, signal) {
 }
 
 const ORDER = ['onepiece', 'top', 'bottom', 'outerwear', 'shoes', 'accessory']
-const label = (g) => [g.colour, g.fabric, g.type].filter(Boolean).join(' ') + (g.detail ? `, ${g.detail}` : '')
+// A semicolon ends one piece's name, so none may be in it.
+const label = (g) => [/fitted|loose/.test(g.fit) && g.fit, g.colour, g.fabric, g.type].filter(Boolean).join(' ')
+  .concat(g.detail ? `, ${g.detail}` : '').replaceAll(';', ',')
 
 // Main pieces first: past the model's photo limit, the extras share one combined photo.
 export async function drawLook(person, garments, itemIds, style) {
   const pieces = itemIds.map(id => garments.find(g => g.id === id)).filter(Boolean)
     .sort((a, b) => ORDER.indexOf(a.category) - ORDER.indexOf(b.category))
   if (!pieces.length) throw new Error('Add a piece first.')   // its clothes were deleted, or it is only a photo
-  return renderLook(person && toBlob(person.image), pieces.map(g => toBlob(g.image)), pieces.map(label), style)
-}
-
-export async function renderLook(personBlob, garmentBlobs, names, style) {
   const form = new FormData()
-  if (personBlob) form.append('person', personBlob, 'me.jpg')   // without one, a model wears it
+  if (person) form.append('person', toBlob(person.image), 'me.jpg')   // without one, a model wears it
   form.append('style', style)
-  form.append('names', names.join('; ').slice(0, 1200))
-  garmentBlobs.forEach(b => form.append('garments', b, 'garment.jpg'))
+  form.append('names', pieces.map(label).join('; ').slice(0, 1200))
+  pieces.forEach(g => form.append('garments', toBlob(g.image), 'garment.jpg'))
   const { image, mime } = await (await send('/render', { method: 'POST', body: form })).json().catch(dropped)
   return new Blob([Uint8Array.from(atob(image), c => c.charCodeAt(0))], { type: mime })
 }

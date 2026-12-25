@@ -12,24 +12,28 @@ from slowapi.util import get_remote_address
 
 from agent import dress_graph, plan, stages, store, style_graph
 from agent.harness import AgentError
+from agent.photos import Photo
 from agent.schemas import (
     AnswerRequest, BriefRequest, ComposeRequest, FeedbackRequest, GarmentTags, OutfitSet, PlanRequest,
     PlanSet,
 )
-from services.images import validate_image
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 limiter = Limiter(key_func=get_remote_address)
 
 log = logging.getLogger("agent")
 
-MAX_RENDER_GARMENTS = stages.MAX_PIECES
+PHOTO_TYPES = {"image/jpeg", "image/png", "image/webp"}
+MAX_PHOTO_MB = 10
 
 
-async def _read(file: UploadFile, label: str) -> tuple[bytes, str]:
-    data = await file.read()
-    validate_image(file, data, label)
-    return data, file.content_type.split(";")[0].strip()
+async def _read(file: UploadFile, label: str) -> Photo:
+    data, mime = await file.read(), (file.content_type or "").split(";")[0].strip().lower()
+    if mime not in PHOTO_TYPES:
+        raise HTTPException(400, f"{label}: use a JPEG, PNG or WebP.")
+    if len(data) > MAX_PHOTO_MB * 1024 * 1024:
+        raise HTTPException(400, f"{label}: over {MAX_PHOTO_MB} MB.")
+    return data, mime
 
 
 @router.post("/tag", response_model=GarmentTags)
@@ -115,8 +119,8 @@ async def trace():
 @limiter.limit("60/hour;150/day")
 async def render(request: Request, garments: list[UploadFile] = File(...), person: UploadFile | None = File(None),
                  style: str = Form("", max_length=300), names: str = Form("", max_length=1200)):
-    if len(garments) > MAX_RENDER_GARMENTS:
-        raise HTTPException(400, f"Pick at most {MAX_RENDER_GARMENTS} garments.")
+    if len(garments) > stages.MAX_PIECES:
+        raise HTTPException(400, f"Pick at most {stages.MAX_PIECES} garments.")
     person_img = await _read(person, "Your photo") if person else None
     items = [await _read(g, "Garment photo") for g in garments]
     try:

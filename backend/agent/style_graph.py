@@ -64,6 +64,7 @@ class State(TypedDict, total=False):
 
 
 def _step(text: str) -> None:
+    """What someone waiting reads: plain and a little funny, never how the graph works."""
     get_stream_writer()({"type": "step", "text": text})
 
 
@@ -93,7 +94,7 @@ def _look_up(style: str, broader: str, mine: dict) -> Command:
 
 
 async def gate(state: State, runtime: Runtime[Ctx]) -> Command:
-    _step("Checking")
+    _step("Getting your vibe")
     verdict = await stages.gate(runtime.context.run, state["text"])
     mine = {"needs": verdict.needs, "wants": verdict.wants, "refuses": verdict.refuses}
     if verdict.kind in ("vague", "nonsense") and state.get("picked"):   # we offered it, so it is a style
@@ -128,35 +129,34 @@ async def lookup(state: State) -> Command:
 def _widen(state: State) -> Command:
     """Too few sites cover this style: start over, once, from the wider one it belongs to."""
     style, broader = state["style"], state["broader"]
-    _step(f"Trying {broader}")
+    _step(f"Too niche. Trying {broader}")
     mine = state["mine"] | {"note": f"Couldn’t confirm “{style}”, so this is {broader}."}
     return Command(goto="lookup", update={"style": broader, "broader": "", "best": {}, "mine": mine})
 
 
 async def _gather(run: Run, style: str, queries: list[str]) -> None:
     """Search, then chunk and store what came back."""
-    _step("Searching")
     found = await asyncio.gather(*(run.search(q) for q in queries), return_exceptions=True)
     failed = [f for f in found if isinstance(f, BaseException)]
     if len(failed) == len(queries):   # one search that worked is enough to go on
         raise failed[0]
     pages = list({p["url"]: p for batch in found if batch not in failed for p in batch if p["text"]}.values())
     if pages:
-        _step(f"Reading {len(pages)} pages")
+        _step("Taking notes like a good student")
         await knowledge.ingest(run, style, pages)
 
 
 async def research(state: State, runtime: Runtime[Ctx]) -> Command:
     run, style, month = runtime.context.run, state["style"], state["month"]
-    down = None
-    if not knowledge.has_enough(style):
+    down, known = None, knowledge.has_enough(style)
+    if "note" not in state["mine"]:   # a wider style has said its own line
+        _step("Oh, I know this one" if known else "Scrolling fashion blogs so you don’t have to")
+    if not known:
         try:
             await _gather(run, style, [f"{style} style outfits trend {month}",
                                        f"{style} fashion guide key garments fabrics silhouette"])
         except AgentError as exc:   # pages saved earlier may still be enough
             down = exc
-    else:
-        _step("Reading saved research")
     sources = await knowledge.retrieve(run, style)
     if not sources:
         if state["broader"]:
@@ -164,6 +164,7 @@ async def research(state: State, runtime: Runtime[Ctx]) -> Command:
         if down:
             raise down
         return Command(goto="finish", update={"best": {"draft": NOTHING, "sources": []}})
+    _step("Keeping only the good advice")
     draft = await stages.extract(run, style, month, sources)
     return Command(goto="check", update={"sources": sources, "draft": draft.model_dump(), "round": 1})
 
@@ -182,10 +183,11 @@ async def check(state: State) -> Command:
 
 async def more(state: State, runtime: Runtime[Ctx]) -> State:
     run, style = runtime.context.run, state["style"]
-    _step("Checking more")
+    _step("Getting a second opinion")
     try:
         await _gather(run, style, [state["draft"]["follow_up_query"][:200]])
         sources = await knowledge.retrieve(run, style, k=18)
+        _step("Keeping only the good advice")
         draft = await stages.extract(run, style, state["month"], sources)
     except AgentError:   # a second round is a bonus: the first one still stands
         return {"round": 2}

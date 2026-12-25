@@ -90,14 +90,13 @@ async def _plan(req: PlanRequest) -> list[PlannedLook]:
     by_id = {e.id: e for e in req.events}
     dressed = "\n".join(f"{_line(by_id[k.event_id])} -> {', '.join(k.item_ids)}"
                         for k in req.keep if k.event_id in by_id)
-    wardrobe = "\n".join(f"{g.id}|{g.category}|{g.colour} {g.type}|{g.fabric}|{g.detail}|{g.warmth}"
-                         for g in req.garments)
+    wardrobe = "\n".join(map(stages.garment_line, req.garments))
     prompt = (f"WEARS: {stages.WEARS[req.wear]}\nVIBE: {req.vibe or 'not specified'}\n\n"
               f"ALREADY DRESSED (event|day|time|what -> garment ids)\n{dressed or 'none'}\n\n"
               f"TO DRESS (event|day|time|what)\n" + "\n".join(_line(e) for e in todo) + "\n\n"
-              f"GARMENTS (id|category|item|fabric|detail|warmth)\n{wardrobe}")
+              f"GARMENTS {stages.GARMENTS}\n{wardrobe}")
 
-    run = Run("plan", 8, 80_000, seconds=90)
+    run = Run("plan", 8, 80_000, seconds=125)
     first = await run.ask("plan", [prompt], PlanSet, PLAN_SYSTEM, TIMEOUT_S, settings.agent_dress_models)
     looks = first.looks
     if problems := _problems(first, todo, req, kinds):

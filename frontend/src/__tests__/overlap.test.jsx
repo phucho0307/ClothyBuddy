@@ -1,11 +1,12 @@
 // Things that happen at the same time: a late answer, a slip of the finger, Back at the wrong moment.
 import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from '../app/App.jsx'
 import * as store from '../app/store.js'
-import { planWeek, researchStyle } from '../app/client.js'
+import { drawLook, planWeek, researchStyle } from '../app/client.js'
+import { Lines } from '../app/Controls.jsx'
 import { BRIEF, garment, image, lookUp, reply, routes, stream } from './helpers.js'
 
 vi.mock('../app/images.js', async (original) => ({
@@ -47,6 +48,18 @@ it('closes an open window on Back, which would block the page', async () => {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
+it('has something new to say during a long wait, then stays on the last line', () => {
+  vi.useFakeTimers()
+  try {
+    const { container } = render(<Lines of={['One moment', 'Nearly there']} />)
+    expect(container).toHaveTextContent('One moment')
+    act(() => vi.advanceTimersByTime(9000))
+    expect(container).toHaveTextContent('Nearly there')
+    act(() => vi.advanceTimersByTime(90000))
+    expect(container).toHaveTextContent('Nearly there')
+  } finally { vi.useRealTimers() }
+})
+
 describe('a window with a form', () => {
   const outside = (dialog) => {
     fireEvent.pointerDown(dialog, { clientX: 5, clientY: 5 })
@@ -70,7 +83,7 @@ describe('a search', () => {
   it('dresses from the wardrobe as it is when the search ends', async () => {
     const [wait, go] = later()
     routes.brief = async () => { await wait; return stream({ type: 'brief', brief: BRIEF }) }
-    routes.tag = () => reply({ is_clothing: true, category: 'shoes', type: 'boots', colour: 'brown', fabric: '', detail: '', warmth: 'warm' })
+    routes.tag = () => reply({ is_clothing: true, category: 'shoes', type: 'boots', colour: 'brown', fabric: '', detail: '', fit: 'none', warmth: 'warm' })
     render(<App />)
     await lookUp(user)
     await press('Wardrobe')
@@ -118,11 +131,12 @@ describe('a search', () => {
     await press('Save')
     await press('Looks')
     await user.click(await screen.findByRole('button', { name: 'Night walk' }))
-    await press('Change black trousers')
+    await press('View black trousers')
+    await press('Swap')
     await press('black jeans')
     await press('Close')
     await press('Style')
-    expect(await screen.findByRole('button', { name: 'Change black jeans' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'View black jeans' })).toBeInTheDocument()
   })
 
   it('is not joined by a second one from the first screen', async () => {
@@ -148,11 +162,13 @@ describe('a search', () => {
     await store.put('looks', { ...saved, item_ids: ['t', 'j'], made: ['t', 'j'], why: 'New.' })
     await press('Looks')
     await user.click(await screen.findByRole('button', { name: 'Night walk' }))
-    await press('Change black trousers')
+    await press('View black trousers')
+    await press('Swap')
     await press('black jeans')
     await press('Close')
     await press('Style')
-    await press('Change black jeans')
+    await press('View black jeans')
+    await press('Swap')
     await press('black trousers')
     await waitFor(async () => {
       const [look] = await store.all('looks')
@@ -199,6 +215,15 @@ describe('the wardrobe', () => {
     expect(grid.queryByRole('button', { name: /old shirt/ })).toBeNull()
     for (const b of grid.getAllByRole('button', { name: /^black/ })) await user.click(b)
     expect(grid.getByRole('button', { name: /^Save/ })).toHaveTextContent('Save · 8 max')
+  })
+
+  it('gives every photo its own name to be drawn by, whatever is typed in it', async () => {
+    let sent
+    routes.render = ({ body }) => { sent = body; return reply({ image: 'aW1n', mime: 'image/png' }) }
+    await drawLook(null, [{ ...garment('t', 'top', 'tee'), detail: 'crew neck; logo' }, garment('b', 'bottom', 'jeans')], ['b', 't'], 'goth')
+    expect(sent.get('names').split(';')).toEqual(['black wool tee, crew neck, logo', ' black wool jeans'])
+    expect(sent.getAll('garments')).toHaveLength(2)
+    expect(sent.has('person')).toBe(false)
   })
 
   it('shares out what is sent of a very big one', async () => {
@@ -252,7 +277,8 @@ describe('the plan', () => {
     await user.click(screen.getByText('Wear a saved look'))
     await press('Me', within(screen.getByRole('dialog')))
     expect(await screen.findByRole('button', { name: 'View Leg day' })).toBeInTheDocument()
-    await press('Change black trousers')
+    await press('View black trousers')
+    await press('Swap')
     await press('black jeans')
     expect(screen.queryByRole('button', { name: 'View Leg day' })).toBeNull()
   })

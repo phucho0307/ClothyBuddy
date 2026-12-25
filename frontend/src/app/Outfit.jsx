@@ -3,6 +3,7 @@ import Photo from './Photo.jsx'
 import Lightbox from './Lightbox.jsx'
 import Sheet from './Sheet.jsx'
 import { Grid, Hidden, nameOf, sorted, useKinds } from './Clothes.jsx'
+import { Lines } from './Controls.jsx'
 import { MAX_PIECES, asMade, pictureOf, piecesOf } from './looks.js'
 
 // A look in one frame: its picture, or else its real clothes side by side.
@@ -16,18 +17,20 @@ export function Frame({ look, garments }) {
   )
 }
 
-// The frame, with the real clothes underneath. Pressing one of them changes it; `onChange` gets
+const DRAWING = ['Getting dressed, no peeking', 'Fixing the collar', 'Striking a pose', 'Say cheese']
+
+// The frame, with the real clothes underneath. Pressing one of them shows it up close; `onChange` gets
 // what to change about the look.
 export default function Outfit({ look, garments, onChange, children }) {
   const [big, setBig] = useState(false)
-  const [changing, setChanging] = useState(null)   // the piece to change, or {} to add one
+  const [open, setOpen] = useState(null)   // the piece up close, or {} to add one
   const image = pictureOf(look)
   const pieces = piecesOf(look, garments)
   const worn = pieces.map(g => g.id)
   return (
     <article className="outfit">
       {look.drawing ? (
-        <div className="drawing"><Frame look={{ ...look, image: null }} garments={garments} /><p role="status">Drawing</p></div>
+        <div className="drawing"><Frame look={{ ...look, image: null }} garments={garments} /><p role="status"><Lines of={DRAWING} /></p></div>
       ) : image ? (
         <button className="peek" aria-label={`View ${look.name}`} onClick={() => setBig(true)}>
           <Frame look={look} garments={garments} />
@@ -37,14 +40,14 @@ export default function Outfit({ look, garments, onChange, children }) {
       {look.failed && <p role="alert" className="error">{look.failed}</p>}
       <div className="pieces">
         {pieces.map(g => (
-          <button key={g.id} className={g.away ? 'away' : undefined} onClick={() => setChanging(g)}
-                  aria-label={`Change ${nameOf(g)}${g.away ? ', set aside' : ''}`}>
+          <button key={g.id} className={g.away ? 'away' : undefined} onClick={() => setOpen(g)}
+                  aria-label={`View ${nameOf(g)}${g.away ? ', set aside' : ''}`}>
             <Photo image={g.image} alt="" />
             {g.away && <Hidden />}
           </button>
         ))}
         {pieces.length < MAX_PIECES && (
-          <button className="add" aria-label="Add a piece" onClick={() => setChanging({})}>
+          <button className="add" aria-label="Add a piece" onClick={() => setOpen({})}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12" /></svg>
           </button>
         )}
@@ -60,26 +63,35 @@ export default function Outfit({ look, garments, onChange, children }) {
           {look.missing && <p>Would help: {look.missing}</p>}
         </details>
       )}
-      {changing && (
-        <Change piece={changing} worn={worn} garments={garments} onClose={() => setChanging(null)}
-                onPick={item_ids => { setChanging(null); onChange({ item_ids, made: look.made || worn }) }} />
+      {open && (
+        <Piece piece={open} worn={worn} garments={garments} onClose={() => setOpen(null)}
+               onPick={item_ids => { setOpen(null); onChange({ item_ids, made: look.made || worn }) }} />
       )}
     </article>
   )
 }
 
-// Swap a piece for another of its kind, take it off, or add one.
-function Change({ piece, worn, garments, onPick, onClose }) {
-  const [shown, kinds] = useKinds(sorted(garments.filter(g =>
-    !g.away && g.category && !worn.includes(g.id) && (!piece.id || g.category === piece.category))))
+// One piece up close, to swap or take off. Other clothes show only after Swap, or to add a piece.
+function Piece({ piece, worn, garments, onPick, onClose }) {
+  const [picking, setPicking] = useState(!piece.id)
+  const others = sorted(garments.filter(g =>
+    !g.away && g.category && !worn.includes(g.id) && (!piece.id || g.category === piece.category)))
+  const [shown, kinds] = useKinds(others)
+  const name = piece.id && nameOf(piece)
   const pick = (g) => onPick(piece.id ? worn.map(id => id === piece.id ? g.id : id) : [...worn, g.id])
-  return (
-    <Sheet title={piece.id ? nameOf(piece) : 'Add a piece'} onClose={onClose}>
+  if (picking) return (
+    <Sheet title={name ? `Swap ${name} for` : 'Add a piece'} onClose={onClose}>
       {kinds}
-      {shown.length ? <Grid items={shown} onPick={pick} /> : <p className="empty">Nothing else like it in your wardrobe.</p>}
-      {piece.id && worn.length > 1 && (
-        <div className="actions foot"><button onClick={() => onPick(worn.filter(id => id !== piece.id))}>Take off</button></div>
-      )}
+      {shown.length ? <Grid items={shown} onPick={pick} /> : <p className="empty">Everything is on already.</p>}
+    </Sheet>
+  )
+  return (
+    <Sheet title={name} onClose={onClose}>
+      <Photo image={piece.image} alt={name} className="closeup" />
+      <div className="actions foot">
+        <button disabled={!others.length} onClick={() => setPicking(true)}>{others.length ? 'Swap' : 'Nothing to swap with'}</button>
+        {worn.length > 1 && <button onClick={() => onPick(worn.filter(id => id !== piece.id))}>Take off</button>}
+      </div>
     </Sheet>
   )
 }

@@ -8,14 +8,14 @@ Prices and terms below were checked on 21 December 2026.
 
 | Data | Where it is kept | When it leaves the device |
 |---|---|---|
-| Clothing photos | Device only | Once each, shrunk to 512 px, to be labelled. Our server does not save it. |
+| Clothing photos | Device only | Once each to be labelled, and each time outfits are drawn. Our server does not save them. |
 | Labels ("black wool coat") | Device only | As plain words, each time outfits are built |
 | Body photo | Device only | Each time outfits are drawn, with the clothes in them |
 | Saved looks | Device only | Never |
 | Last six results | Device only | Never |
 | Style briefs | Our server | They come from public web pages and are shared by all users |
 
-"Stored locally" is not the same as "never sent". Labelling and try-on send photos to Google's AI. The first screen says only "Your wardrobe is private and safe", so the privacy policy must cover this before launch.
+"Stored locally" is not the same as "never sent". Google labels the clothes and, before each picture, finds the garment in each photo. Cloudflare draws the picture, or Google when Cloudflare's keys are not set; only that step gets the body photo. The first screen says only "Your wardrobe is private and safe", so the privacy policy must cover this before launch.
 
 **Use a billed Gemini key before anyone else uses the app.** On the free tier Google may use submitted content to improve its products, and people may review it. On the paid tier it is not used that way.
 
@@ -40,8 +40,8 @@ photo ──► TAG ──► labels, on device ──────────�
                                                                ▼
 text ──► STYLE GRAPH ──────────────────► brief ──► user edits ──► DRESS GRAPH ──► outfits ──► RENDER
          guard ─ gate ─ (1 question)                               (read) ─ fit ─ compose ─ check
-         ─ search ─ store chunks ─ retrieve                        ─ (repair) ─ score
-         ─ check ─ (search again)
+         ─ search ─ store chunks ─ retrieve                        ─ (repair) ─ score         find ─ cut out
+         ─ check ─ (search again)                                                             ─ draw
          ─ (once more, as a wider style)
 ```
 
@@ -49,14 +49,14 @@ Two LangGraph graphs, split on purpose: the style graph reads the web and sees o
 
 The rule for both: **always return outfits.** The app refuses only what is unsafe, keyboard mash, text that is still not about clothes after one question, and a wardrobe that can't make one outfit.
 
-1. **Tag.** One cheap vision call per garment, once ever. Photos that a busy service turns away are saved, and read again by themselves at the end.
+1. **Tag.** One cheap vision call per garment, once ever: what it is, colour, fabric, fit (fitted, regular, loose), warmth, and details such as neckline, sleeves and logo. Clothes labelled before fits were can be read once more; only their fit and details change. Photos that a busy service turns away are saved, and read again by themselves at the end.
 2. **Research (style graph).**
    - *Guard:* code rejects keyboard mash for free. A year or emoji alone ("2000", "👗👠") goes on to the gate. A cheap *gate* call labels the text style, vague, nonsense or unsafe (only nudity, minors, hate and AI tricks are unsafe). Vague text, or text the gate can't make sense of, gets one quick question with three options; only unsafe text and keyboard mash are turned away at once. If the answer is still vague, the likeliest option is used. The gate also splits a request in two: the well-known style to research ("summer wedding guest") and the asker's own details, with what to show and what to hide kept in separate fields ("show muscles; hide belly"). It lists the pieces, colours and fabrics they ask for (`wants`) and rule out (`refuses`), in English whatever they typed, so that code can match them with clothing labels. And it names the wider style that this one falls under (`broader`). Details, and the request in the user's own words, go only to outfit building, never into research or the shared cache.
    - *Search and store:* two Tavily searches; pages are cleaned, chunked, embedded (`gemini-embedding-001`, 768 dims) and kept in SQLite with sqlite-vec, so the next user of that style reads stored research instead of searching. Stored pages refresh after 30 days. If embeddings are unavailable (the free tier allows 1,000 texts a day, about 15 new styles), pages are stored anyway and ranked by fashion terms instead.
    - *Check:* the model drafts rules with word-for-word quotes. Code confirms each quote is on the page it names and is about the rule, and counts separate sites. A rule is shown only with 2+ sites. The second one needs a quote too, or a sentence that has every word of the rule and isn't against it. Avoid rules always need two quotes, because a sentence with the same words may well praise them. Fewer than 3 such rules: one follow-up search. Still fewer: once, the same for the wider style (smart casual brunch → smart casual), and the user is told. If that fails too, the brief has only the rules that were confirmed, or none, says so, and the outfits follow the user's own words. Verified briefs (4+ rules) are cached; that note never is.
 3. **Confirm.** The user unticks rules they don't want. This is the approval step.
-4. **Compose (dress graph).** If the user added words of their own under the brief ("Where to?"), a small model first lists what they ask for and rule out there. Code then takes out what they rule out, and what the style avoids unless they asked for it, so no later step has to work for it to stay out. If no outfit is possible without a refused piece, it stays, and the outfit says so. The closest of the rest go to the model: at most 20 per category, one of each type and colour before a second of the same. If nothing fits the brief, it still builds the closest outfits and names the missing piece. The model gets the brief, the request as typed ("no jeans", "something red") and those labels, no photos. Code rejects made-up garments, duplicates, incomplete outfits and unwearable ones (a dress with trousers, two coats, three tops, more than 8 pieces) and allows one repair. All good outfits are shown, best match first; if the model gives none twice, code picks the closest pieces itself. The person's needs (show muscles, rain, sore feet) come before the brief: a second call that sees the needs but not the brief flags outfits that go against them (a coat over what they want to show counts, unless it is cold or wet), before and after repair. Code takes a flagged coat or accessory off by itself; other clashes go to repair. If the check fails, the outfits are still returned and the trace counts it, but unchecked ones never replace checked ones. No new model call starts after 45 seconds. Rules the user keeps or removes are fed back to rank rules next time.
-5. **Render.** Automatic. Each outfit becomes one generated photo of the user wearing it, or of a model if they have not added their photo. The real clothes are shown underneath. This is the main result and most of the cost: about $0.10 for 3 pictures.
+4. **Compose (dress graph).** If the user added words of their own under the brief ("Where to?"), a small model first lists what they ask for and rule out there. Code then takes out what they rule out, and what the style avoids unless they asked for it, so no later step has to work for it to stay out. If no outfit is possible without a refused piece, it stays, and the outfit says so. The closest of the rest go to the model: at most 20 per category, one of each type and colour before a second of the same. If nothing fits the brief, it still builds the closest outfits and names the missing piece. The model gets the brief, the request as typed ("no jeans", "something red") and those labels, no photos. Code rejects made-up garments, duplicates, incomplete outfits and unwearable ones (a dress with trousers, two coats, three tops, more than 8 pieces) and allows one repair, also when every outfit wears the same top or bottom and there are others. All good outfits are shown, best match first and different before similar; if the model gives none twice, code picks the closest pieces itself. The person's needs (show muscles, rain, sore feet) come before the brief: a second call that sees the needs but not the brief flags outfits that go against them (a coat over what they want to show counts, unless it is cold or wet), before and after repair. Code takes a flagged coat or accessory off by itself; other clashes go to repair. If the check fails, the outfits are still returned and the trace counts it, but unchecked ones never replace checked ones. No new model call starts after 65 seconds. Rules the user keeps or removes are fed back to rank rules next time.
+5. **Render.** Automatic. Each outfit becomes one generated photo of the user wearing it, or of a model if they have not added their photo. First each garment is cut out of its photo: one cheap vision call says where it is, and code crops it. A drawing copies any face or room it is shown, so whole photos mixed the user up with whoever wore the clothes in them. If that call fails, whole photos are used and the trace counts it. A picture that Cloudflare's filter refuses is tried once more in a calmer pose. The real clothes are shown underneath. This is the main result and most of the cost: about $0.10 for 3 pictures.
 
 Every loop is bounded (one question, one follow-up search, one wider style, one repair), and a second pass is a bonus: if it fails or comes back worse, the first answer still stands. `tests/test_loops.py` checks this by playing a model, search and network that misbehave at random. It is cheaper, faster and testable than a free-running agent.
 
@@ -68,13 +68,13 @@ Every loop is bounded (one question, one follow-up search, one wider style, one 
 
 | Control | Setting |
 |---|---|
-| Calls per run | tag 5, style 26, compose 12, week plan 8, render 1 |
+| Calls per run | tag 5, style 26, compose 12, week plan 8, render 6 |
 | Tokens per run | tag 4k, style 90k, compose 40k, week plan 80k |
 | Daily spend, all users | $1.00 (`AGENT_DAILY_USD`) |
 | Rate limits per IP per hour | tag 120, style 20, compose 30, render 60 |
 | Embeddings | paced under the free tier's 100 a minute; if room is more than 12 s away, chunks are ranked by fashion terms instead |
-| Timeouts | 15 s text, 20 s picking outfits, 60 s a week plan, 90 s image |
-| Busy or broken model | next model in the list |
+| Timeouts | 15 s text, 30 s picking outfits, 20 s repairing them, 60 s a week plan, 90 s image |
+| Busy or broken model | next model in the list; Hydrogen gets a second try first when it is only busy |
 | Output | must match a schema, then pass code checks |
 | Logs | model, tokens, cost, time and skipped steps; never content (`GET /api/agent/trace`) |
 
@@ -89,7 +89,7 @@ Every loop is bounded (one question, one follow-up search, one wider style, one 
 | Research a new style | $0.005 for the model, plus 2 or 3 searches | measured on goth, old money, y2k; 15–60 s on the free embedding tier |
 | Same style again that month, any user | $0 | verified briefs are cached |
 | Build outfits | $0 on the free tier; at list price $0.01–0.02 with Hydrogen, $0.001–0.002 with Flash Lite | measured with 17 garments |
-| One picture | $0 on Cloudflare (about 75 a day), $0.034 on Gemini | Gemini is list price, not yet run |
+| One picture | $0 on Cloudflare (a day's free allowance is about 75 with FLUX.2 klein 4B, 4 with FLUX.2 dev), $0.034 on Gemini | Gemini's is the list price, not yet run |
 
 A user with 40 garments who builds outfits 10 times costs about **$1.05** in the first month, of which $1.01 is pictures (3 each time), plus their share of research.
 
@@ -97,10 +97,11 @@ What keeps it cheap: label once, share briefs, and send words instead of photos 
 
 ### Choices behind that
 
-- **Picking outfits (compose, repair and the week plan): `gemini-4-hydrogen`** ($1.50 in, $7.50 out), then `gpt-oss-120b` on Groq when `GROQ_API_KEY` is set, then the Flash Lite models. Outfits need the most judgement and few calls. Hydrogen allows only 20 free requests a day, and a dressing or a week plan takes 1 or 2, so most busy days end on the later models. Groq has not been run live yet.
+- **Picking outfits (compose, repair and the week plan): `gemini-4-hydrogen`** ($1.50 in, $7.50 out), then the Flash Lite models. Hydrogen thinks on medium when it first picks outfits: [Artificial Analysis](https://artificialanalysis.ai/models/gemini-4-hydrogen) scores it 36 there and 22 on low. Outfits need the most judgement and few calls. Hydrogen allows only 20 free requests a day, and a dressing or a week plan takes 1 or 2, so busy days end on the later models.
+- **Looking at photos (labelling, finding garments): the Flash Lite models.** Not Hydrogen: a full wardrobe would use up its day.
 - **All other text: `gemini-3.5-flash-lite`** ($0.30 in, $2.50 out per million tokens), falling back to `gemini-3.1-flash-lite`. The 3.1 model is slightly cheaper but often stalled during testing.
 - **Thinking: the least each model accepts.** More was tried for reading sources, once per style on 3.1 Flash Lite: 20 rules confirmed instead of 18 on low and 21 instead of 19 on medium, for twice the time. That is too small and too few runs to act on. Not tried yet for the needs check.
-- **Images: `gemini-3.1-flash-lite-image`** ($0.0336 each), half the price of the full Flash image model.
+- **Images: FLUX.2 on Cloudflare** when its keys are set, free up to a daily allowance: klein 4B by default, dev for sharper pictures. Without them, `gemini-3.1-flash-lite-image` ($0.0336 each), half the price of the full Flash image model.
 - **Search: Tavily**, not Google Search grounding. Google's terms forbid caching grounded results or showing them to anyone but the person who asked, which rules out shared briefs, and grounding is not on the free API tier. Tavily is reported to include 1,000 free searches a month, then about $0.008 each. Confirm that, and its caching terms, when you sign up.
 - **Age.** Google's Gemini terms bar apps aimed at, or likely to be used by, under-18s. The 18+ prompt was removed on request; revisit before a public launch.
 
