@@ -79,7 +79,7 @@ describe('a result', () => {
   })
 
   it('is one of the last six', async () => {
-    for (let i = 1; i <= 8; i++) await store.addRun({ id: `run:${i}` })
+    for (let i = 1; i <= 8; i++) await store.addRun({ id: `run:${i}`, outfits: [{}] })
     expect((await store.runs()).map(r => r.id)).toEqual(['run:8', 'run:7', 'run:6', 'run:5', 'run:4', 'run:3'])
   })
 })

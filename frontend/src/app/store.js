@@ -62,10 +62,14 @@ const RUNS = () => IDBKeyRange.bound('run:', 'run:~')
 export const runs = async () =>
   (await run(['kv'], 'readonly', tx => tx.objectStore('kv').getAll(RUNS()))).reverse()   // newest first
 
+// Searches that came to nothing, or to simple picks, make way at once, so they never cost a good one.
 export const addRun = (row) => run(['kv'], 'readwrite', tx => {
   const kv = tx.objectStore('kv')
-  kv.put(row)
-  kv.getAllKeys(RUNS()).onsuccess = (e) => e.target.result.slice(0, -KEEP_RUNS).forEach(id => kv.delete(id))
+  kv.getAll(RUNS()).onsuccess = (e) => {
+    const good = e.target.result.filter(r => r.outfits.length && !r.simple).slice(1 - KEEP_RUNS)
+    e.target.result.forEach(r => { if (!good.includes(r)) kv.delete(r.id) })
+    kv.put(row)
+  }
 })
 
 // ── Backup file ────────────────────────────────────────────────────────

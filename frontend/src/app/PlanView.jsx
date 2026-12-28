@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as store from './store.js'
 import { planWeek } from './client.js'
-import { pictureOf, useDrawing } from './looks.js'
+import { asMade, pictureOf, useDrawing } from './looks.js'
 import { Grow, Lines, MATCHING, Working } from './Controls.jsx'
 import { Gallery } from './LooksView.jsx'
 import Outfit from './Outfit.jsx'
@@ -38,6 +38,9 @@ const spoken = (t) => {
   const [h, m] = t.split(':')
   return `${h % 12 || 12}${m === '00' ? '' : `:${m}`} ${h < 12 ? 'AM' : 'PM'}`
 }
+
+// Why code picked this and no AI did, for as long as it is just as code left it.
+const reasonFor = (look) => look && asMade(look) && look.note
 
 // Side-by-side columns for events that overlap on one day.
 function lanes(events) {
@@ -88,6 +91,7 @@ export default function PlanView({ plan: stored, garments, looks: saved, person,
   const dressable = cats.has('onepiece') || (cats.has('top') && cats.has('bottom'))
   const { events, looks } = plan
   const dressed = events.filter(e => looks[e.id]).length
+  const note = events.map(e => reasonFor(looks[e.id])).find(Boolean)
   // Each outfit has its own id, so a picture that comes late never lands on the one that replaced it.
   const lookOf = (event, from = looks) => from[event.id] && { id: event.id, ...from[event.id] }
 
@@ -110,21 +114,24 @@ export default function PlanView({ plan: stored, garments, looks: saved, person,
       const keep = only ? events.filter(e => e.id !== only.id && looks[e.id]).map(e => ({
         event_id: e.id, item_ids: looks[e.id].item_ids, why: looks[e.id].why || '', missing: looks[e.id].missing || '',
       })) : []
-      const made = await planWeek(week, available, keep, vibe.trim(), wear, stop.current.signal)
+      const { looks: made, simple = [], note, error } = await planWeek(week, available, keep, vibe.trim(), wear, stop.current.signal)
+      // Simple picks are for events with nothing on, or with older simple picks. The rest keep what they have.
+      const wanted = (l, on) => !simple.includes(l.event_id) || !on[l.event_id] || reasonFor(on[l.event_id])
+      if (error && !made.some(l => wanted(l, looks))) throw new Error(error)
       let before
       commit(p => {
         before = p.looks
-        const still = made.filter(l => p.events.some(e => e.id === l.event_id))   // it may have been deleted
+        const still = made.filter(l => wanted(l, p.looks) && p.events.some(e => e.id === l.event_id))   // it may have been deleted
         return {
           ...p,
           looks: {
-            ...p.looks,   // an event the AI skipped keeps what it had
+            ...p.looks,
             ...Object.fromEntries(still.map(({ event_id, item_ids, why, missing }) =>
-              [event_id, { id: store.newId(), item_ids, why, missing }])),
+              [event_id, { id: store.newId(), item_ids, why, missing, note: simple.includes(event_id) ? note : '' }])),
           },
         }
       })
-      if (!only && dressed) tell('Week redone', () => commit(p => ({ ...p, looks: { ...p.looks, ...before } })))
+      if (!only && dressed && !error) tell('Week redone', () => commit(p => ({ ...p, looks: { ...p.looks, ...before } })))
     } catch (e) {
       if (e.name !== 'AbortError') setError(e.message)
     } finally {
@@ -228,6 +235,7 @@ export default function PlanView({ plan: stored, garments, looks: saved, person,
         )}
       </div>
       {error && <p role="alert" className="error">{error}</p>}
+      {note && <p className="because">{note}</p>}
 
       <div className="daybar" role="group" aria-label="Day">
         {DAYS.map((name, d) => {
@@ -345,6 +353,7 @@ function EventSheet({ event, isNew, room, look, garments, saved, busy, error: fa
       {/* For an event that exists, its outfit comes first; the details are below. */}
       {!isNew && (
         <div className="event-look">
+          {reasonFor(look) && <p className="because">{look.note}</p>}
           {look ? (
             <Outfit look={look} garments={garments} onChange={onChange}>
               <button onClick={redo} disabled={!!busy}>Redo</button>

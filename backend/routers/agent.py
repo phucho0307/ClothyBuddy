@@ -10,12 +10,12 @@ from fastapi.responses import StreamingResponse
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
-from agent import dress_graph, plan, stages, store, style_graph
+from agent import dress_graph, harness, plan, stages, store, style_graph
 from agent.harness import AgentError
 from agent.photos import Photo
 from agent.schemas import (
-    AnswerRequest, BriefRequest, ComposeRequest, FeedbackRequest, GarmentTags, OutfitSet, PlanRequest,
-    PlanSet,
+    AnswerRequest, BriefRequest, ComposeRequest, Dressed, FeedbackRequest, GarmentTags, Planned,
+    PlanRequest,
 )
 
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -84,16 +84,19 @@ async def answer(request: Request, body: AnswerRequest):
     return _stream(style_graph.answer(body.thread, body.style, body.answer, body.wear))
 
 
-@router.post("/outfits", response_model=OutfitSet)
+@router.post("/outfits", response_model=Dressed)
 @limiter.limit("30/hour;120/day")
 async def outfits(request: Request, body: ComposeRequest):
+    knock = asyncio.create_task(harness.wake())
     try:
         return await _until_left(request, dress_graph.dress(body))
     except AgentError as exc:
         raise HTTPException(exc.status, exc.message)
+    finally:
+        knock.cancel()
 
 
-@router.post("/plan", response_model=PlanSet)
+@router.post("/plan", response_model=Planned)
 @limiter.limit("30/hour;120/day")
 async def plan_week(request: Request, body: PlanRequest):
     """A week of events -> one outfit each. Words only; nothing is kept."""

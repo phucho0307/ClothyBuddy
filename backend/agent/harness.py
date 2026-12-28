@@ -20,6 +20,7 @@ from google.genai import errors, types
 from pydantic import BaseModel, ValidationError
 
 from agent import photos, store
+from agent.photos import Photo
 from config import settings
 
 log = logging.getLogger("agent")
@@ -37,6 +38,7 @@ IMAGE_PRICES = {  # USD per 1K image
     "gemini-3.1-flash-image": 0.067,
 }
 EMBED_PRICE = 0.15  # USD per 1M input tokens
+WAKE_S = 240               # the longest wait for the rented GPU; from asleep it takes about 40 s
 # Someone is watching, and retrieval works without vectors, so waiting for quota is kept short.
 EMBED_RETRY_WAITS = (6, None)   # seconds before each retry on a 429; None: give up
 EMBED_MAX_WAIT = 12             # longest wait for room under the per-minute quota
@@ -52,9 +54,28 @@ class AgentError(Exception):
         self.message, self.status = message, status
 
 
+def on_modal() -> bool:
+    """Whether our own model on a rented GPU draws the pictures (modal_app.py)."""
+    return bool(settings.modal_url and settings.modal_key and settings.modal_secret)
+
+
 def on_cloudflare() -> bool:
-    """Whether Cloudflare draws the pictures. Without its keys Gemini does."""
-    return bool(settings.cloudflare_account_id and settings.cloudflare_api_token)
+    """Whether Cloudflare does. Without its keys Gemini does."""
+    return not on_modal() and bool(settings.cloudflare_account_id and settings.cloudflare_api_token)
+
+
+def _modal() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=180, headers={"Modal-Key": settings.modal_key, "Modal-Secret": settings.modal_secret})
+
+
+async def wake() -> None:
+    """Wakes the GPU while the outfits are still being chosen, so that their pictures don't wait for it."""
+    if on_modal() and store.spent_today() < settings.agent_daily_usd:
+        try:
+            async with _modal() as http:
+                await http.get(settings.modal_url)
+        except httpx.HTTPError as exc:   # drawing will say what is wrong
+            log.warning("wake failed: %s", type(exc).__name__)
 
 
 CANT_HELP = "Can’t help with that one. Try a clothing style."
@@ -80,6 +101,15 @@ BAD_KEY, USED_UP = "bad key", "daily quota"
 OUT_OF_REQUESTS = "Today’s free AI requests are used up. Try again tomorrow."
 _used_up: dict[str, float] = {}   # model -> when its daily quota ran out; skipped for USED_UP_S
 USED_UP_S = 600
+# model -> its failures in a row and when the last was. After one, the next call mostly works; after two in a
+# row, in our logs, none did. Such a model is asked last until REST_S have passed, then gets one try first.
+_failed: dict[str, tuple[int, float]] = {}
+REST_S = 180
+
+
+def _resting(model: str) -> bool:
+    times, last = _failed.get(model, (0, 0))
+    return times > 1 and time.monotonic() - last < REST_S
 
 
 def _why(exc: errors.APIError) -> str:
@@ -191,7 +221,7 @@ class Run:
     async def ask(self, stage: str, contents: list, schema: type[T], system: str, timeout_s: int = 15,
                   models: list[str] | None = None, careful: bool = False) -> T:
         """Get one schema-valid answer, moving to the next model on failure. `careful` is worth a longer wait."""
-        chain, failures = list(models or settings.agent_text_models), 0
+        chain, failures = sorted(models or settings.agent_text_models, key=_resting), 0
         while failures < len(chain):
             alive = [m for m in chain if time.monotonic() - _used_up.get(m, -USED_UP_S) >= USED_UP_S]
             if not alive:
@@ -213,10 +243,13 @@ class Run:
                 if str(exc) == USED_UP:
                     _used_up[model] = time.monotonic()
                 else:
+                    if exc.code != 400:   # that is about what we sent, not about the model
+                        _failed[model] = _failed.get(model, (0, 0))[0] + 1, time.monotonic()
                     if exc.code == 503 and not failures and model == settings.agent_dress_models[0]:
                         chain.insert(1, model)   # the best model is only busy: worth one more try, thinking less
                     failures += 1
                 continue
+            _failed.pop(model, None)
             use = res.usage_metadata or types.GenerateContentResponseUsageMetadata()
             tokens_in = use.prompt_token_count or 0
             tokens_out = (use.candidates_token_count or 0) + (use.thoughts_token_count or 0)
@@ -233,9 +266,16 @@ class Run:
                 failures += 1
         raise AgentError("The AI service is busy. Try again in a minute.", 503)
 
-    async def draw(self, stage: str, images: list[tuple[bytes, str]], prompt: str) -> tuple[bytes, str]:
-        if on_cloudflare():
-            return await self._draw_cloudflare(stage, images, prompt)
+    async def draw(self, stage: str, images: list[Photo], prompt: str) -> Photo:
+        artist = self._draw_modal if on_modal() else self._draw_cloudflare if on_cloudflare() else self._draw_gemini
+        for words in (prompt, f"{prompt} {CALMER}"):
+            if picture := await artist(stage, images, words):
+                return picture
+        raise AgentError("This outfit came out too revealing to show. Swap a piece and draw again." if on_modal() else
+                         "The image service refused this outfit, often because of a large logo. "
+                         "Swap a piece and draw again.", 502)
+
+    async def _draw_gemini(self, stage: str, images: list[Photo], prompt: str) -> Photo:
         model, started = settings.agent_image_model, time.monotonic()
         contents = [types.Part.from_bytes(data=d, mime_type=m) for d, m in images] + [prompt]
         try:
@@ -254,7 +294,33 @@ class Run:
                     return part.inline_data.data, part.inline_data.mime_type or "image/png"
         raise AgentError("No image came back for that photo. Try a clear full-body one.", 422)
 
-    async def _draw_cloudflare(self, stage: str, images: list, prompt: str, again: bool = False) -> tuple[bytes, str]:
+    async def _draw_modal(self, stage: str, images: list[Photo], prompt: str) -> Photo | None:
+        """None when its own check finds nudity."""
+        self._admit()
+        model, started = "qwen-image-2.1-turbo", time.monotonic()
+        files = [("images", (f"{i}.jpg", *photos.shrink(d, 1024))) for i, (d, _) in enumerate(images)]
+        try:
+            async with _modal() as http:
+                while True:
+                    res = await http.get(settings.modal_url)   # asleep, it answers 503; asking wakes it
+                    if res.status_code == 200:
+                        res = await http.post(settings.modal_url, data={"prompt": prompt}, files=files)
+                    if res.status_code != 503 or time.monotonic() - started >= WAKE_S:
+                        break
+                    await asyncio.sleep(2)
+        except httpx.HTTPError as exc:
+            log.warning("%s/%s model=%s failed: %s", self.name, stage, model, type(exc).__name__)
+            raise AgentError("The image service is busy. Try again in a minute.", 503)
+        if res.status_code not in (200, 204):
+            log.warning("%s/%s model=%s failed: HTTP %d", self.name, stage, model, res.status_code)
+            if res.status_code in (401, 403, 404):
+                raise AgentError("Modal didn’t let us in. Check MODAL_URL, MODAL_KEY and MODAL_SECRET in backend/.env.", 503)
+            raise AgentError("The image service is busy. Try again in a minute.", 503)
+        self._record(stage, model, float(res.headers.get("x-usd", 0)), started)
+        return (res.content, "image/jpeg") if res.status_code == 200 else None
+
+    async def _draw_cloudflare(self, stage: str, images: list[Photo], prompt: str) -> Photo | None:
+        """None when its filter refuses the picture."""
         self._admit()
         model, started = settings.cloudflare_image_model, time.monotonic()
         # At most 4 references, each under 512x512. Later items are still named in the prompt.
@@ -279,10 +345,7 @@ class Run:
             if res.status_code == 429:
                 raise AgentError("Free pictures are used up or busy. They reset daily.", 503)
             if _flagged(res.text):
-                if again:
-                    raise AgentError("The image service refused this outfit, often because of a large logo. "
-                                     "Swap a piece and draw again.", 502)
-                return await self._draw_cloudflare(stage, images, f"{prompt} {CALMER}", again=True)
+                return None
             raise AgentError("Cloudflare couldn't draw this one. Try again.", 502)
         data = base64.b64decode(res.json()["result"]["image"])
         self._record(stage, model, 0, started)  # the free plan stops instead of billing
@@ -338,12 +401,10 @@ class Run:
                     json={"query": query, "max_results": 6, "include_raw_content": "markdown"},
                 )
                 res.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            log.warning("%s/search failed: HTTP %d", self.name, exc.response.status_code)
+        except httpx.HTTPError as exc:   # refused, or never answered
+            reply = getattr(exc, "response", None)
+            log.warning("%s/search failed: %s", self.name, type(exc).__name__ if reply is None else f"HTTP {reply.status_code}")
             raise AgentError("Web search is unavailable right now. Try again later.", 503)
-        except httpx.HTTPError as exc:
-            log.warning("%s/search failed: %s", self.name, type(exc).__name__)
-            return []
         self._record("search", "tavily", settings.search_usd, started)
         return [
             {"title": r.get("title") or r["url"], "url": r["url"],

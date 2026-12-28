@@ -2,20 +2,24 @@ import { useEffect, useRef, useState } from 'react'
 import * as store from './store.js'
 import { answerQuestion, composeOutfits, researchStyle, sendFeedback } from './client.js'
 import { shrink, toStored } from './images.js'
-import { pictureOf, useDrawing } from './looks.js'
+import { pictureOf, piecesOf, together, useDrawing } from './looks.js'
 import Banner from './Banner.jsx'
+import MustWear from './MustWear.jsx'
 import Outfit, { Frame } from './Outfit.jsx'
 import { FileButton, Grow, Lines, MATCHING, Working } from './Controls.jsx'
 
-const EXAMPLES = ['Goth', 'Y2K', 'Old money']
+const EXAMPLES = ['Goth', 'Y2K', 'Old money', 'Surprise me']
 
 export default function StyleView({ garments, looks, person, wear, opened, onOpen, reload, tell, goToWardrobe }) {
   const [typed, setTyped] = useState('')
-  const [run, setRun] = useState(null)   // the result on screen: { id, typed, said, context, brief, skipped, outfits }
+  // The result on screen: { id, typed, said, context, must, brief, skipped, outfits, note, simple }. The last two:
+  // why the outfits are not quite what was asked, and whether code picked them because no AI could.
+  const [run, setRun] = useState(null)
   const [recent, setRecent] = useState([])
   const [question, setQuestion] = useState(null)   // { question, options, thread, typed }
   const [reply, setReply] = useState('')
   const [context, setContext] = useState('')
+  const [must, setMust] = useState([])   // ids of the clothes every outfit has to include
   const [busy, setBusy] = useState('')   // '', 'research' or the id of the result being dressed
   const [step, setStep] = useState('')
   const [error, setError] = useState('')
@@ -27,6 +31,8 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
   const ready = available.filter(g => g.category)
   const now = useRef()
   now.current = ready   // a search can end long after it began, with clothes added since
+  const musts = piecesOf({ item_ids: together(must, ready) }, ready)
+  const mustIds = musts.map(g => g.id)
   const shown = busy === 'research' || question ? null : run
   const home = !run && !question && busy !== 'research'
 
@@ -36,6 +42,7 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
     setError('')
     if (busy !== 'research') setTyped(row?.typed || '')
     setContext(row?.context || '')
+    setMust(row?.must || [])
   }
 
   useEffect(() => () => stop.current?.abort(), [])   // after Erase all, nothing more is stored
@@ -90,12 +97,13 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
   // The agent either asks one question or returns a brief to dress from. Until then, what was on
   // screen stays: if this fails, it is still there.
   const handle = async ({ question: asked, brief }, typed, said, signal) => {
+    if (brief?.error && !now.current.length) throw new Error(brief.error)   // nobody read it, and no clothes to show for it
     setReply('')
     setQuestion(asked ? { ...asked, typed } : null)
     if (asked) return
     // Personal details the agent split off (fit, body, plans) fill "Where to?" for the outfits.
     // Whatever it held was about the last search.
-    const next = { id: `run:${Date.now()}`, typed, said, context: brief.needs || '', brief, skipped: [], outfits: [] }
+    const next = { id: `run:${Date.now()}`, typed, said, context: brief.needs || '', must: mustIds, brief, skipped: [], outfits: [] }
     setContext(next.context)
     setRun(next)
     store.addRun(next).catch(() => {})   // a convenience: never in the way of the outfits
@@ -119,17 +127,22 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
 
   const drawFor = (runId, look) => draw(look, look.style, patch => changeLook(runId, look.id, patch))
 
-  // Picks the outfits, then draws them all at once. Pictures arrive one by one. Returns the
-  // outfits these replace.
+  // Picks the outfits, then draws them all at once. Pictures arrive one by one. Returns what these replace.
   const dress = async (from, signal) => {
     setBusy(from.id)
-    const { brief, skipped, said } = from
-    const kept = brief.rules.filter((_, i) => !skipped.includes(i))
-    const made = await composeOutfits({ ...brief, rules: kept }, now.current, from.context, wear, said, signal)
+    const { brief, skipped, said, context, must } = from
+    const rules = brief.rules.filter((_, i) => !skipped.includes(i))
+    const { outfits: made, note, error } = await composeOutfits(
+      { brief: { ...brief, rules }, garments: now.current, must, context, wear, said }, signal)
+    const simple = !!error
+    if (simple && from.outfits.length && !from.simple) throw new Error(error)   // they never replace what an AI chose
     const outfits = made.map(o => ({ ...o, id: store.newId(), style: brief.style }))
-    let before = []
-    await change(from.id, r => { before = r.outfits; return { ...r, context: from.context, outfits } })
-    outfits.forEach(o => drawFor(from.id, o))
+    let before = { outfits: [] }
+    await change(from.id, r => {
+      before = { outfits: r.outfits, note: r.note, simple: r.simple }
+      return { ...r, context, must, outfits, note, simple }
+    })
+    if (!simple) outfits.forEach(o => drawFor(from.id, o))   // the day's few pictures are for what an AI chose
     return before
   }
 
@@ -137,9 +150,18 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
 
   const redo = () => attempt(run.id, async (signal) => {
     if (run.skipped.length) sendFeedback(run.brief.style, ruleTexts(false), ruleTexts(true))
-    const outfits = await dress({ ...run, context: context.trim() }, signal)
-    if (outfits.length) tell('Outfits redone', () => change(run.id, r => ({ ...r, outfits })))
+    const before = await dress({ ...run, context: context.trim(), must: mustIds }, signal)
+    if (before.outfits.length) tell('Outfits redone', () => change(run.id, r => ({ ...r, ...before })))
   })
+  // A request that nobody could read is not in the brief, so it starts over, with what was added since.
+  const readAgain = () => research([run.said, context.trim()].filter(Boolean).join('. ').slice(0, 300))
+
+  // From a piece of an outfit. The row it goes to may be out of sight, so say what comes of it.
+  const toggleMust = ({ id }) => {
+    const on = !mustIds.includes(id)
+    setMust(on ? together([...mustIds, id], ready) : mustIds.filter(x => x !== id))
+    tell(on ? 'Redo puts it in every outfit' : 'No longer a must')
+  }
 
   const save = (look) => guard(async () => {
     sendFeedback(run.brief.style, ruleTexts(false), [])
@@ -212,25 +234,27 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
               </div>
             </div>
             {shown.brief.note && <p className="brief-note">{shown.brief.note}</p>}
-            <div className="rules" role="group" aria-label="Style rules, tap to remove">
-              {shown.brief.rules.map((r, i) => {
-                const off = shown.skipped.includes(i)
-                return (
-                  <button key={i} aria-pressed={!off} className={r.kind === 'avoid' ? 'avoid' : undefined}
-                          onClick={() => toggle(i)}>
-                    {r.kind === 'avoid' ? `No ${r.text}` : r.text}
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      {off ? <path d="M12 6v12M6 12h12" /> : <path d="M7 7l10 10M17 7L7 17" />}
-                    </svg>
-                  </button>
-                )
-              })}
-            </div>
+            {shown.brief.rules.length > 0 && (
+              <div className="rules" role="group" aria-label="Style rules, tap to remove">
+                {shown.brief.rules.map((r, i) => {
+                  const off = shown.skipped.includes(i)
+                  return (
+                    <button key={i} aria-pressed={!off} className={r.kind === 'avoid' ? 'avoid' : undefined}
+                            onClick={() => toggle(i)}>
+                      {r.kind === 'avoid' ? `No ${r.text}` : r.text}
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        {off ? <path d="M12 6v12M6 12h12" /> : <path d="M7 7l10 10M17 7L7 17" />}
+                      </svg>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
 
             {ready.length === 0 ? (
               <button className="primary wide" onClick={goToWardrobe}>Add clothes</button>
             ) : (
-              <form className="ask" onSubmit={e => { e.preventDefault(); if (!busy) redo() }}>
+              <form className="ask" onSubmit={e => { e.preventDefault(); if (!busy) shown.brief.error ? readAgain() : redo() }}>
                 <Grow aria-label="Where to (optional)" placeholder="Where to? Optional" value={context}
                       onChange={setContext} maxLength={240} enterKeyHint="go" />
                 <button className="primary" disabled={!!busy}>Redo</button>
@@ -238,11 +262,13 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
             )}
           </section>
         )}
+        {(home || shown) && ready.length > 0 && <MustWear pieces={musts} garments={ready} onChange={setMust} />}
 
         <div role="status">
           {busy && busy !== 'research' && <Working onStop={() => stop.current.abort()}><Lines of={MATCHING} /></Working>}
         </div>
         {error && <p role="alert" className="error">{error}</p>}
+        {shown?.note && <p className="because">{shown.note}</p>}
 
         {home && recent.length > 0 && (
           <section className="recent" aria-label="Recent">
@@ -268,7 +294,7 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
               const saved = looks.find(l => l.id === outfit.id)
               const look = saved || outfit   // it may have been changed in Looks
               return (
-                <Outfit key={look.id} look={{ ...look, ...work[look.id] }} garments={garments}
+                <Outfit key={look.id} look={{ ...look, ...work[look.id] }} garments={garments} must={mustIds} onMust={toggleMust}
                         onChange={patch => changeLook(shown.id, look.id, patch)}>
                   <button onClick={() => save(look)} disabled={!!busy || !!saved}>{saved ? 'Saved' : 'Save'}</button>
                   <button onClick={() => drawFor(shown.id, look)} disabled={work[look.id]?.drawing}>

@@ -72,28 +72,30 @@ export function sendFeedback(style, kept, removed) {
 }
 
 const MOST = 200   // clothes the server reads at once
-// Of a bigger wardrobe, the newest of every kind in turn, so that no kind is left out.
-const share = (garments) => {
+// Of a bigger wardrobe, what must be worn and then the newest of every kind in turn, so that no kind is left out.
+const share = (garments, must) => {
   if (garments.length <= MOST) return garments
   const nth = {}
-  return garments.map(g => [nth[g.category] = (nth[g.category] || 0) + 1, g])
+  return garments.map(g => [must.includes(g.id) ? 0 : nth[g.category] = (nth[g.category] || 0) + 1, g])
     .sort(([a], [b]) => a - b).slice(0, MOST).map(([, g]) => g)
 }
 
 // What the server sees of a wardrobe: words only, never photos.
-const words = (garments) => share(garments).map(({ id, category, type, colour, fabric, detail, fit, warmth }) =>
+const words = (garments, must = []) => share(garments, must).map(({ id, category, type, colour, fabric, detail, fit, warmth }) =>
   ({ id, category, type, colour, fabric, detail, fit: fit || 'none', warmth }))
 
-// `said` is the request as typed: the brief alone would lose wishes like "no jeans".
-export async function composeOutfits(brief, garments, context, wear, said, signal) {
-  const res = await send('/outfits', json({ brief, garments: words(garments), context, wear, said }, signal))
-  return (await res.json().catch(dropped)).outfits
+// `said` is the request as typed: the brief alone would lose wishes like "no jeans". Returns { outfits, note, error }:
+// why they are not quite what was asked, and why no AI could choose them.
+export async function composeOutfits({ garments, must, ...ask }, signal) {
+  const res = await send('/outfits', json({ ...ask, garments: words(garments, must), must_wear: must }, signal))
+  return res.json().catch(dropped)
 }
 
-// One outfit per event; `keep` holds looks to plan around instead of replacing.
+// One outfit per event; `keep` holds looks to plan around instead of replacing. Returns { looks, simple, note,
+// error }: `simple` are the events no AI dressed, `note` says why, `error` why it dressed none.
 export async function planWeek(events, garments, keep, vibe, wear, signal) {
   const res = await send('/plan', json({ events, garments: words(garments), keep, vibe, wear }, signal))
-  return (await res.json().catch(dropped)).looks
+  return res.json().catch(dropped)
 }
 
 const ORDER = ['onepiece', 'top', 'bottom', 'outerwear', 'shoes', 'accessory']

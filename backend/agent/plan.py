@@ -1,16 +1,17 @@
 """Week planner: the user's routine + wardrobe -> one checked outfit per event.
 
-    plan -> check -> (repair ->) keep what is valid
+    plan -> check -> (repair ->) keep what is valid, and dress the rest by code
 
 The same shape as the dress graph, small enough to be one function. It sees the
 wardrobe, so it has no web access, and nothing about the week is stored.
 """
 
-from collections import defaultdict
+import random
+from collections import Counter, defaultdict
 
-from agent import stages
-from agent.harness import AgentError, Run
-from agent.schemas import PlanEvent, PlannedLook, PlanRequest, PlanSet
+from agent import dress_graph, stages
+from agent.harness import CANT_HELP, AgentError, Run
+from agent.schemas import Planned, PlanEvent, PlannedLook, PlanRequest, PlanSet
 from config import settings
 
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -68,16 +69,32 @@ def _renamed(looks: list[PlannedLook], name: dict[str, str]) -> list[PlannedLook
                                  "item_ids": [name.get(i, i) for i in k.item_ids]}) for k in looks]
 
 
-async def plan_week(req: PlanRequest) -> PlanSet:
+def _simple(events: list[PlanEvent], looks: list[PlannedLook], req: PlanRequest, kinds: dict[str, str]) -> list[PlannedLook]:
+    """An outfit made by code for each of these events, from what is worn least that week and, above all,
+    not the day before or after."""
+    day, ways, made = {e.id: e.day for e in req.events}, dress_graph.plain(req.garments), []
+    ways = random.sample(ways, min(len(ways), 500))   # a big wardrobe makes thousands, and this many vary enough
+    for e in events:
+        worn = Counter()
+        for look in [*req.keep, *looks, *made]:
+            weight = 10 if abs(day.get(look.event_id, 9) - e.day) == 1 else 1
+            worn.update({i: weight for i in look.item_ids if kinds.get(i) in WORN_CLOSE})
+        best = min(ways, key=lambda o: sum(worn[i] for i in o.item_ids))
+        made.append(PlannedLook(event_id=e.id, item_ids=best.item_ids, why="A simple pick from your wardrobe.", missing=""))
+    return made
+
+
+async def plan_week(req: PlanRequest) -> Planned:
     short = stages.short_ids([x.id for x in [*req.garments, *req.events]])
-    looks = await _plan(req.model_copy(update={
+    own = {s: i for i, s in short.items()}
+    made = await _plan(req.model_copy(update={
         "garments": [g.model_copy(update={"id": short[g.id]}) for g in req.garments],
         "events": [e.model_copy(update={"id": short[e.id]}) for e in req.events],
         "keep": _renamed(req.keep, short)}))
-    return PlanSet(looks=_renamed(looks, {s: i for i, s in short.items()}))
+    return made.model_copy(update={"looks": _renamed(made.looks, own), "simple": [own[i] for i in made.simple]})
 
 
-async def _plan(req: PlanRequest) -> list[PlannedLook]:
+async def _plan(req: PlanRequest) -> Planned:
     kinds = {g.id: g.category for g in req.garments}
     cats = set(kinds.values())
     if "onepiece" not in cats and not {"top", "bottom"} <= cats:
@@ -96,18 +113,22 @@ async def _plan(req: PlanRequest) -> list[PlannedLook]:
               f"TO DRESS (event|day|time|what)\n" + "\n".join(_line(e) for e in todo) + "\n\n"
               f"GARMENTS {stages.GARMENTS}\n{wardrobe}")
 
-    run = Run("plan", 8, 80_000, seconds=125)
-    first = await run.ask("plan", [prompt], PlanSet, PLAN_SYSTEM, TIMEOUT_S, settings.agent_dress_models)
-    looks = first.looks
-    if problems := _problems(first, todo, req, kinds):
-        try:
+    run, looks, error = Run("plan", 8, 80_000, seconds=125), [], ""
+    try:
+        first = await run.ask("plan", [prompt], PlanSet, PLAN_SYSTEM, TIMEOUT_S, settings.agent_dress_models)
+        looks = first.looks
+        if problems := _problems(first, todo, req, kinds):
             fixed = await run.ask(
                 "plan-repair",
                 [f"{prompt}\n\nYour last answer: {first.model_dump_json()}\nFix these: {' '.join(problems)}"],
                 PlanSet, PLAN_SYSTEM, TIMEOUT_S, settings.agent_dress_models)
             looks = fixed.looks + first.looks   # an event the repair broke or dropped keeps its first look
-        except AgentError:
-            pass   # the first answer still stands
+    except AgentError as exc:
+        if not looks:   # else the first answer still stands
+            if exc.message == CANT_HELP:   # refused, not down
+                raise
+            run.skipped("plan")
+            error = exc.message
 
     # Keep one wearable outfit per event. A rotation slip is not worth losing a look over.
     good, done = [], set()
@@ -116,6 +137,7 @@ async def _plan(req: PlanRequest) -> list[PlannedLook]:
                 and not stages.look_problems(look.item_ids, kinds, ""):
             done.add(look.event_id)
             good.append(look)
-    if not good:
-        raise AgentError("Couldn’t plan outfits from these clothes. Try again.")
-    return good
+    left = [e for e in todo if e.id not in done]
+    note = "The AI skipped some events, so those are simple picks." if left else ""
+    return Planned(looks=good + _simple(left, good, req, kinds), simple=[e.id for e in left],
+                   note=f"{error} {stages.WITHOUT_AI}" if error else note, error=error)

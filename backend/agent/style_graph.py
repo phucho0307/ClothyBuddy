@@ -2,9 +2,11 @@
 
     guard -> alias -> gate -> (clarify -> gate) -> lookup -> research -> check -> (more -> check) -> finish
 
+"Surprise me" ends at the gate: there is nothing to research, and what they rule out goes along.
 A style too few sites cover goes back to lookup once, as the wider style it belongs to. When that
 fails too, the brief says so and has only the rules that were confirmed, or none: the outfits then
-follow the person's own words.
+follow the person's own words. So they do when the search is down. When not even the gate could read
+the text, the brief says why and holds none of it: code then picks the outfits.
 
 It sees only public text, never a wardrobe. It may pause once, at clarify, to ask the user one
 question; paused runs live in process memory only and are dropped after PAUSE_MINUTES. Only a short
@@ -93,10 +95,25 @@ def _look_up(style: str, broader: str, mine: dict) -> Command:
     return Command(goto="lookup", update={"style": style, "broader": broader if broader != style else "", "mine": mine})
 
 
+def _bare(state: State, style: str, mine: dict) -> Command:
+    """A brief without rules: there is nothing to look up, or no way to."""
+    brief = StyleBrief(style=style, month=state["month"], summary="", palette=[], rules=[], **mine)
+    return Command(goto=END, update={"brief": brief.model_dump()})
+
+
 async def gate(state: State, runtime: Runtime[Ctx]) -> Command:
+    if not state.get("asked") and stages.leaves_it_to_us(state["typed"]):
+        return _bare(state, stages.SURPRISE, {})
     _step("Getting your vibe")
-    verdict = await stages.gate(runtime.context.run, state["text"])
+    try:
+        verdict = await stages.gate(runtime.context.run, state["text"])
+    except AgentError as exc:
+        if exc.message == CANT_HELP:   # refused, not down
+            raise
+        return _bare(state, stages.SIMPLE, {"error": exc.message})
     mine = {"needs": verdict.needs, "wants": verdict.wants, "refuses": verdict.refuses}
+    if verdict.kind == "vague" and not state.get("asked") and stages.OPEN.search(state["typed"]):
+        return _bare(state, stages.SURPRISE, mine)
     if verdict.kind in ("vague", "nonsense") and state.get("picked"):   # we offered it, so it is a style
         return _look_up(state["picked"], stages.ASK_OPTIONS[0], mine)
     if verdict.kind == "style":
@@ -122,7 +139,8 @@ async def lookup(state: State) -> Command:
         brief = cached.model_copy(update={"rules": _rank(cached.style, cached.rules), **state.get("mine", {})})
         return Command(goto=END, update={"brief": brief.model_dump()})
     if not settings.tavily_api_key:
-        raise AgentError("Web search isn’t set up. Add TAVILY_API_KEY to backend/.env.", 503)
+        return _bare(state, state["style"], state["mine"] | {
+            "note": "Web search isn’t set up: add TAVILY_API_KEY to backend/.env. Until then, these follow your own words."})
     return Command(goto="research")
 
 
@@ -132,6 +150,12 @@ def _widen(state: State) -> Command:
     _step(f"Too niche. Trying {broader}")
     mine = state["mine"] | {"note": f"Couldn’t confirm “{style}”, so this is {broader}."}
     return Command(goto="lookup", update={"style": broader, "broader": "", "best": {}, "mine": mine})
+
+
+def _not_found(state: State) -> Command:
+    """The search is down, or no model can read what it found."""
+    return _bare(state, state["style"], state["mine"] | {
+        "note": f"Couldn’t look up “{state['style']}” just now, so these follow your own words."})
 
 
 async def _gather(run: Run, style: str, queries: list[str]) -> None:
@@ -148,24 +172,25 @@ async def _gather(run: Run, style: str, queries: list[str]) -> None:
 
 async def research(state: State, runtime: Runtime[Ctx]) -> Command:
     run, style, month = runtime.context.run, state["style"], state["month"]
-    down, known = None, knowledge.has_enough(style)
+    down, known = False, knowledge.has_enough(style)
     if "note" not in state["mine"]:   # a wider style has said its own line
         _step("Oh, I know this one" if known else "Scrolling fashion blogs so you don’t have to")
     if not known:
         try:
             await _gather(run, style, [f"{style} style outfits trend {month}",
                                        f"{style} fashion guide key garments fabrics silhouette"])
-        except AgentError as exc:   # pages saved earlier may still be enough
-            down = exc
+        except AgentError:   # pages saved earlier may still be enough
+            down = True
     sources = await knowledge.retrieve(run, style)
     if not sources:
-        if state["broader"]:
+        if state["broader"] and (not down or store.get_brief(state["broader"], month)):
             return _widen(state)
-        if down:
-            raise down
-        return Command(goto="finish", update={"best": {"draft": NOTHING, "sources": []}})
+        return _not_found(state) if down else Command(goto="finish", update={"best": {"draft": NOTHING, "sources": []}})
     _step("Keeping only the good advice")
-    draft = await stages.extract(run, style, month, sources)
+    try:
+        draft = await stages.extract(run, style, month, sources)
+    except AgentError:
+        return _not_found(state)
     return Command(goto="check", update={"sources": sources, "draft": draft.model_dump(), "round": 1})
 
 

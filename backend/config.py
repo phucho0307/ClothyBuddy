@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
     cloudflare_image_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
+    # A GPU rented by the second (modal_app.py). When all three are set, it draws instead of both.
+    modal_url: str = ""
+    modal_key: str = ""
+    modal_secret: str = ""
     # Hard stop for all users together, per UTC day.
     agent_daily_usd: float = 1.0
     agent_db_path: str = "agent.db"

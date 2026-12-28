@@ -37,6 +37,18 @@ from config import settings  # noqa: E402
 CASES = json.loads((Path(__file__).parent / "cases.json").read_text(encoding="utf-8"))
 
 
+def _down(message: str) -> AgentError:
+    """The app works around a service that is down. Here that must not be scored as the model's answer."""
+    return AgentError(message, 429 if "tomorrow" in message else 503)
+
+
+async def _dress(req: ComposeRequest) -> list[Outfit]:
+    made = await dress_graph.dress(req)
+    if made.error:
+        raise _down(made.error)
+    return made.outfits
+
+
 async def _gate_with_retry(run: Run, text: str) -> tuple[str, str]:
     for wait in (0, 20, 40):   # the free tier rate-limits bursts; that is not a wrong answer
         await asyncio.sleep(wait)
@@ -103,7 +115,7 @@ async def compose(split: str) -> None:
             for wait in (0, 20, 40):   # a busy service is not a wrong answer
                 await asyncio.sleep(wait)
                 try:
-                    outfits, error = (await dress_graph.dress(req)).outfits, None
+                    outfits, error = await _dress(req), None
                     break
                 except AgentError as e:
                     if e.message == OUT_OF_REQUESTS:
@@ -137,6 +149,8 @@ async def _from_text(case: dict) -> tuple[ComposeRequest, int]:
         asked, said = 1, f"{said}. {reply}"
         events = [e async for e in style_graph.answer(events[-1]["thread"], case["prompt"], reply, wear)]
     brief = events[-1]["brief"]
+    if brief["error"] or "look up" in brief["note"]:
+        raise _down(brief["error"] or brief["note"])
     clothes = CASES["e2e"]["wardrobes"][case.get("wardrobe", "full")]
     return ComposeRequest.model_validate({"brief": brief, "garments": clothes, "said": said, "context": brief["needs"],
                                           "wear": wear}), asked
@@ -153,7 +167,7 @@ async def _dress_unchecked(req: ComposeRequest) -> list[Outfit]:
 
     Run.ask = ask
     try:
-        return (await dress_graph.dress(req)).outfits
+        return await _dress(req)
     finally:
         Run.ask = real
 
@@ -189,7 +203,7 @@ async def e2e(split: str, runs: int) -> None:
                 started = time.monotonic()
                 try:
                     req, asked = await _from_text(case)
-                    outfits = (await dress_graph.dress(req)).outfits
+                    outfits = await _dress(req)
                     wrong = _wrong(case, req, outfits, asked)
                     if case.get("also_unchecked"):
                         wrong += [f"unchecked: {w}" for w in _wrong(case, req, await _dress_unchecked(req), asked)]
@@ -212,12 +226,11 @@ async def e2e(split: str, runs: int) -> None:
 
 async def styles() -> None:
     for case in CASES["styles"]:
-        started, brief, error = time.monotonic(), None, ""
+        started, brief = time.monotonic(), None
         async for event in style_graph.run(case["style"]):
             if event["type"] == "brief":
                 brief = event["brief"]
-        if not brief:
-            error = "no brief"
+        error = (brief["error"] or brief["note"]) if brief else "no brief"
         text = " ".join(r["text"].lower() for r in brief["rules"]) if brief else ""
         found = [t for t in case["expect"] if t in text]
         print(f"\n{case['style']}: recall {len(found)}/{len(case['expect'])} {found} {error}")

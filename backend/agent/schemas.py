@@ -120,6 +120,8 @@ class StyleBrief(BaseModel):
     refuses: list[Named] = Field(default=[], max_length=8)
     # What to tell them when this isn't quite the style they named.
     note: str = Field(default="", max_length=240)
+    # Why nobody could read what they typed. It was never checked, so no model may see it later either.
+    error: str = Field(default="", max_length=240)
     # True only when code found at least MIN_CONFIRMED rules backed by two sites.
     verified: bool = False
 
@@ -171,6 +173,7 @@ class ComposeRequest(BaseModel):
     # The request in the user's own words. Only outfit building sees it; never searched or stored.
     said: str = Field(default="", max_length=400)
     garments: list[Garment] = Field(max_length=200)
+    must_wear: list[Annotated[str, Field(max_length=40)]] = Field(default=[], max_length=5)   # ids, for every outfit
     context: str = Field(default="", max_length=240)
     wear: Wear = "both"
 
@@ -185,6 +188,12 @@ class Outfit(BaseModel):
 
 class OutfitSet(BaseModel):
     outfits: list[Outfit]
+
+
+class Dressed(OutfitSet):
+    """What the app gets. Code writes both texts, never a model."""
+    note: str = ""    # why the outfits are not quite what was asked
+    error: str = ""   # why no model could choose them, so that code had to
 
 
 class LookCheck(BaseModel):
@@ -214,6 +223,7 @@ class Box(BaseModel):
 
 class Boxes(BaseModel):
     boxes: list[Box]
+    scene: str = ""   # a place to be photographed in
 
 
 # --- Week plan -------------------------------------------------------------
@@ -241,6 +251,13 @@ class PlannedLook(BaseModel):
 
 class PlanSet(BaseModel):
     looks: list[PlannedLook]
+
+
+class Planned(PlanSet):
+    """What the app gets. Code writes the rest, never a model."""
+    simple: list[str] = []   # the events no model dressed, so that code had to
+    note: str = ""           # why there are any
+    error: str = ""          # why no model could dress a single one
 
 
 class PlanRequest(BaseModel):
