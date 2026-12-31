@@ -10,6 +10,9 @@ Fit and score are code, matching words with garment labels. Fit takes out what t
 so no later step has to work for it to stay out, then what the style avoids, and sends the model the
 closest of the rest. Score puts the outfits that follow the brief best first.
 
+A small model leaves the trousers or shoes out when none suit the occasion. Check adds the closest they
+own and asks the model whether another suits better, and a note names the piece they lack.
+
 What the person must wear is in every outfit: one without it counts as broken. When the person gave
 needs (show muscles, cold rain...), check also asks the model which outfits go against them. A coat or
 accessory it flags is taken off by code; outfits still wrong after repair are dropped.
@@ -37,6 +40,7 @@ COMPOSE_S = 30         # the best model thinks it through first; leaves time for
 TIMEOUT_S = 20         # repair changes little, so it thinks less; someone is waiting
 READ_S = 15            # reading the added words must leave time to pick the clothes
 OUTFITS = 3            # how many to offer when the wardrobe allows it
+STUCK = "The AI got stuck on this one, so these are simple picks."
 
 # Words a rule may use that no garment label does ("neon colours", "loud prints").
 FILLER = {"colour", "print", "pattern", "silhouette", "fabric", "material", "fit", "tone", "shade"}
@@ -182,6 +186,11 @@ def _plain(req: ComposeRequest) -> list[Outfit]:
     return plain(req.garments, req.must_wear, [*_asked(req).values()])
 
 
+class Whole(Outfit):
+    """An outfit with a piece of every kind it needs."""
+    guess: set[str] = set()   # those code added although there were others to choose from
+
+
 class State(TypedDict, total=False):
     run: Run                 # one budget for the whole request
     req: ComposeRequest      # with the wardrobe trimmed by fit
@@ -191,7 +200,9 @@ class State(TypedDict, total=False):
     against: dict[frozenset, tuple[str, str]] | None   # outfits against the needs -> (fix, reason);
                                                        # None when that check could not run
     notes: list[str]         # why the outfits can't be quite what was asked
+    owned: list[Garment]     # all their clothes, also what fit took out
     unowned: list[str]       # pieces they asked for that no label of theirs names
+    lacking: str             # the piece a model missed when it left out the top or bottom
     off_style: bool          # nothing they own is what the style asks for
     unmet: bool              # no outfit meets the needs
     error: str               # why no model could choose
@@ -252,7 +263,7 @@ async def fit(state: State) -> State:
               + listed("RULED OUT, BUT NO OUTFIT IS POSSIBLE WITHOUT ONE, SO USE IT", forced) + "\n"
               f"BRIEF: {req.brief.style}\n{req.brief.summary}\n{rules}\n\n"
               f"GARMENTS {stages.GARMENTS}\n{wardrobe}")
-    return {"req": req, "prompt": prompt, "notes": notes,
+    return {"req": req, "prompt": prompt, "notes": notes, "owned": owned,
             "unowned": [p for p in req.brief.wants if _names([p]) and not any(_named(g, _names([p]), fit=True) for g in owned)],
             "off_style": bool(want) and max(_match(owned, [*want, words(req.brief.style) or {""}])) < .5}
 
@@ -362,15 +373,51 @@ def _not_asked(result: OutfitSet, req: ComposeRequest) -> list[str]:
             for n, o in enumerate(result.outfits, 1) if asked and not asked.keys() & set(o.item_ids)]
 
 
+def _gaps(o: Outfit, req: ComposeRequest) -> dict[str, list[Garment]]:
+    """The kinds an outfit still needs, with what could fill each: what they must wear, else what they asked
+    for, else all they own of it. Empty for what is no outfit at all."""
+    kinds, asked, gaps = {g.id: g.category for g in req.garments}, _asked(req), {}
+    worn = {kinds.get(i) for i in o.item_ids}
+    if None in worn or not worn & {"top", "bottom", "onepiece", "outerwear"}:
+        return {}
+    for kind in {"shoes"} - worn if "onepiece" in worn else [k for k in ("top", "bottom", "shoes") if k not in worn]:
+        if own := [g for g in req.garments if g.category == kind]:
+            gaps[kind] = [g for g in own if g.id in req.must_wear] or [g for g in own if g.id in asked] or own
+    return gaps
+
+
+def _whole(result: OutfitSet, req: ComposeRequest) -> tuple[OutfitSet, list[str]]:
+    """The outfits, in the same order, each with the closest piece of every kind it lacks. Also what to ask the
+    model: whether another piece suits better."""
+    outfits, ask, used = [], [], Counter()
+    for n, o in enumerate(result.outfits, 1):
+        ids, guess = [*o.item_ids], set()
+        for kind, own in _gaps(o, req).items():
+            if len(ids) == stages.MAX_PIECES:
+                break
+            pick = min(own, key=lambda g: used[g.id])   # the closest first, then another for the next outfit
+            used[pick.id] += 1
+            ids.append(pick.id)
+            if others := ", ".join(f"{g.type} ({g.id})" for g in own if g is not pick):
+                guess.add(pick.id)
+                ask.append(f"Outfit {n} has no {kind}, so {pick.type} ({pick.id}) was added: change it if one of these "
+                           f"suits better: {others}.")
+        outfits.append(Whole(name=o.name, why=o.why, missing=o.missing, item_ids=ids, guess=guess))
+    return OutfitSet(outfits=outfits), ask
+
+
 async def check(state: State) -> Command:
-    req = state["req"]
-    result, against = await _second_look(state, state["result"])
-    problems = stages.outfit_problems(result, req) + [fix for fix, _ in (against or {}).values()]
-    # As the model left them: what the second look took off had a reason to go.
-    problems += _same_in_all(_valid(result, req), req) + _not_asked(state["result"], req)
+    req, answer = state["req"], state["result"].outfits
+    lacking = next((o.missing for o in answer if o.missing and {"top", "bottom"} & _gaps(o, req).keys()), "")
+    whole, unsure = _whole(state["result"], req)
+    result, against = await _second_look(state, whole)
+    problems = stages.outfit_problems(result, req) + unsure + [fix for fix, _ in (against or {}).values()]
+    # As they were before the second look: what it took off had a reason to go.
+    problems += _same_in_all(_valid(result, req), req) + _not_asked(whole, req)
     if (n := len(_valid(result, req))) < (most := _possible(req)):
         problems.append(f"Only {n} of {most} outfits are usable; the wardrobe can make {most} different ones.")
-    return Command(goto="repair" if problems else "finish", update={"result": result, "problems": problems, "against": against})
+    return Command(goto="repair" if problems else "finish", update={
+        "result": result, "problems": problems, "against": against, "lacking": lacking})
 
 
 async def repair(state: State) -> State:
@@ -385,6 +432,9 @@ async def repair(state: State) -> State:
             OutfitSet, stages.COMPOSE_SYSTEM, TIMEOUT_S, settings.agent_dress_models)
     except AgentError:
         return {}   # finish makes do with the first answer
+    fixed, _ = _whole(fixed, state["req"])
+    chosen = {frozenset(o.item_ids) for o in fixed.outfits if not o.guess}   # the model may agree with a guess
+    first = [o.model_copy(update={"guess": set()}) if frozenset(o.item_ids) in chosen else o for o in first]
     old = {frozenset(o.item_ids) for o in first}
     new, again = await _second_look(state, OutfitSet(
         outfits=[o for o in _valid(fixed, state["req"]) if frozenset(o.item_ids) not in old]))
@@ -396,11 +446,18 @@ async def repair(state: State) -> State:
 async def finish(state: State) -> State:
     """Drop what is still broken, what goes against the needs, and what has nothing they asked for. If
     nothing else is left, show it and say what is wrong with it."""
-    good = _valid(state["result"], state["req"]) or _plain(state["req"])[:1]
+    notes, good = state["notes"], _valid(state["result"], state["req"])
+    if not good:
+        notes, good = [*notes, STUCK], _plain(state["req"])
     against, asked = state.get("against") or {}, _asked(state["req"])
     fine = [o for o in good if frozenset(o.item_ids) not in against]
     best = fine or [o.model_copy(update={"why": against[frozenset(o.item_ids)][1]}) for o in good]
-    return {"result": OutfitSet(outfits=[o for o in best if asked.keys() & set(o.item_ids)] or best), "unmet": not fine}
+    best = [o for o in best if asked.keys() & set(o.item_ids)] or best
+    # One that code finished is only for when there are too few, and never beside the model's own way to finish
+    # the same clothes.
+    sure = [o for o in best if not getattr(o, "guess", None)]
+    rest = [o for o in best if getattr(o, "guess", None) and not any({*o.item_ids} - o.guess <= {*s.item_ids} for s in sure)]
+    return {"result": OutfitSet(outfits=sure + rest[:max(0, OUTFITS - len(sure))]), "unmet": not fine, "notes": notes}
 
 
 async def score(state: State) -> State:
@@ -431,12 +488,15 @@ async def score(state: State) -> State:
 
 def _note(state: State) -> str:
     """Why the outfits are not quite what was asked, for the person to read. Empty when they are."""
-    notes = state.get("notes", [])
+    notes, lacking = state.get("notes", []), state.get("lacking", "")
     # A label may only use another word for it, so the model has to name it as missing too.
     missing = words(" ".join(o.missing for o in state["result"].outfits))
-    if gone := next((p for p in state.get("unowned", []) if words(p.split()[-1]) & missing), ""):
+    gone = next((p for p in state.get("unowned", []) if words(p.split()[-1]) & missing), "")
+    if not gone and lacking and not any(_named(g, _names([lacking])) for g in state["owned"]):
+        gone = lacking[0].lower() + lacking[1:]
+    if gone:
         return " ".join([*notes, f"No {gone} in your wardrobe yet, so these are the closest."])
-    if not notes and state.get("unmet"):
+    if not notes and (state.get("unmet") or lacking):
         return "Not quite what you asked, but the closest you own."
     if not notes and state.get("off_style"):
         return f"Nothing you own says {state['req'].brief.style} yet, so these are the closest."

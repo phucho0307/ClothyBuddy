@@ -83,7 +83,7 @@ describe('a search', () => {
   it('dresses from the wardrobe as it is when the search ends', async () => {
     const [wait, go] = later()
     routes.brief = async () => { await wait; return stream({ type: 'brief', brief: BRIEF }) }
-    routes.tag = () => reply({ is_clothing: true, category: 'shoes', type: 'boots', colour: 'brown', fabric: '', detail: '', fit: 'none', warmth: 'warm' })
+    routes.tag = () => reply({ category: 'shoes', type: 'boots', colour: 'brown', fabric: '', detail: '', fit: 'none', warmth: 'warm' })
     render(<App />)
     await lookUp(user)
     await press('Wardrobe')

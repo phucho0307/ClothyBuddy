@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from '../app/App.jsx'
 import * as store from '../app/store.js'
@@ -169,7 +169,7 @@ describe('Clothy Buddy', () => {
     expect(await screen.findByRole('button', { name: /wardrobe first/ })).toHaveClass('glow')
     expect(fetch).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Wardrobe' }))
-    expect(screen.getByText('One item per photo.')).toBeInTheDocument()
+    expect(screen.getByText('One clear photo per item.')).toBeInTheDocument()
     expect(screen.queryByText('Ready to make your outfits?')).toBeNull()
   })
 
@@ -226,7 +226,7 @@ describe('Clothy Buddy', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Nothing useful came up.')
   })
 
-  const TAGS = { is_clothing: true, category: 'top', type: 'jumper', colour: 'black', fabric: '', detail: '', fit: 'loose', warmth: 'warm' }
+  const TAGS = { category: 'top', type: 'jumper', colour: 'black', fabric: '', detail: '', fit: 'loose', warmth: 'warm' }
   const photos = (n) => Array.from({ length: n }, (_, i) => new File(['x'], `${i}.jpg`, { type: 'image/jpeg' }))
   let waits
   afterEach(() => { waits?.mockRestore(); waits = null })
@@ -294,6 +294,72 @@ describe('Clothy Buddy', () => {
     routes.tag = () => reply(TAGS)
     await user.click(screen.getByRole('button', { name: 'Read 1 again' }))
     expect(await screen.findByAltText('black jumper')).toBeInTheDocument()
+  })
+
+  const refuse = (detail) => reply({ detail }, 422)
+
+  it('keeps out photos that are not one clear piece, and says why', async () => {
+    const answers = [reply(TAGS), refuse('One per photo, please.'), refuse('Can’t wear that.'), refuse('Can’t wear that.')]
+    routes.tag = () => answers.shift()
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
+    await user.upload(screen.getByLabelText('Add clothes'), photos(4))
+    const box = await screen.findByRole('region', { name: 'Not added' })
+    await waitFor(() => expect(box.querySelectorAll('img')).toHaveLength(3))
+    expect(box).toHaveTextContent('One per photo, please.')
+    expect(within(box).getAllByText('Can’t wear that.')).toHaveLength(1)   // said once for both
+    await waitFor(async () => expect((await store.all('garments')).map(g => g.type)).toEqual(['jumper']))
+    await waitFor(() => expect(screen.queryByAltText('Not read yet')).toBeNull())
+    expect(document.querySelector('.error')).toBeNull()
+
+    await user.click(within(box).getByRole('button', { name: 'OK' }))
+    expect(screen.queryByRole('region', { name: 'Not added' })).toBeNull()
+    expect(screen.getByAltText('black jumper')).toBeInTheDocument()
+  })
+
+  it('forgets what it turned away once more photos are added', async () => {
+    routes.tag = () => refuse('Can’t wear that.')
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
+    await user.upload(screen.getByLabelText('Add clothes'), photos(1))
+    await screen.findByText('Can’t wear that.')
+    await waitFor(() => expect(screen.getByLabelText('Add clothes')).toBeEnabled())
+
+    routes.tag = () => reply(TAGS)
+    await user.upload(screen.getByLabelText('Add clothes'), photos(1))
+    expect(await screen.findByAltText('black jumper')).toBeInTheDocument()
+    expect(screen.queryByText('Can’t wear that.')).toBeNull()
+  })
+
+  it('keeps a photo out when it could only be read later', async () => {
+    routes.tag = () => reply({ detail: 'The AI service is busy.' }, 502)
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
+    await user.upload(screen.getByLabelText('Add clothes'), photos(1))
+    await screen.findByRole('alert')
+    expect(await store.all('garments')).toHaveLength(1)   // nobody has looked at it yet
+
+    routes.tag = () => refuse('Can’t wear that.')
+    await user.click(screen.getByRole('button', { name: 'Read 1 again' }))
+    expect(await screen.findByText('Can’t wear that.')).toBeInTheDocument()
+    await waitFor(async () => expect(await store.all('garments')).toHaveLength(0))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Read/ })).toBeNull())
+  })
+
+  it('never takes out clothes that were in the wardrobe before the rule', async () => {
+    const { fit: _, ...old } = garment('t', 'top', 'sweater')
+    await store.put('garments', old)
+    routes.tag = () => refuse('One per photo, please.')
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
+    await user.click(await screen.findByRole('button', { name: 'Read 1 again' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('One per photo, please.')
+    expect(screen.queryByRole('region', { name: 'Not added' })).toBeNull()
+    expect(await store.get('garments', 't')).toMatchObject({ type: 'sweater' })
   })
 
   it('reads clothes that have no fit yet once more, and keeps what was corrected by hand', async () => {

@@ -238,6 +238,12 @@ summary { cursor: pointer; width: fit-content; padding-block: .3rem; }
 /* Wardrobe */
 .heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem 1rem; }
 .heading h1 { white-space: nowrap; }
+.refused { grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin-top: 1rem; padding: 1rem 1rem 1.25rem 1.25rem; border: 1px solid var(--line-strong); border-radius: var(--r-lg); }
+.refused > button { grid-area: 1 / 2; }
+.refused > div { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .9rem; }
+.refused span { display: flex; flex-wrap: wrap; gap: 4px; }
+.refused p { flex: 1 1 11rem; color: var(--dim); }
+.refused img { width: 3rem; aspect-ratio: 3 / 4; object-fit: cover; border-radius: var(--r-sm); outline: 1px solid var(--line-strong); outline-offset: -1px; }
 .empty { margin-top: 2rem; display: grid; gap: 1.25rem; justify-items: start; padding: 2.5rem; border: 1px dashed var(--line-strong); border-radius: var(--r-lg); color: var(--dim); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(8.5rem, 30%), 1fr)); gap: .6rem; margin-top: 2rem; }
 .grid li { animation: rise .35s var(--ease) both; }

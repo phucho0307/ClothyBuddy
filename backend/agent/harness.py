@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from collections import deque
+from functools import partial
 from typing import TypeVar
 
 import httpx
@@ -266,8 +267,10 @@ class Run:
                 failures += 1
         raise AgentError("The AI service is busy. Try again in a minute.", 503)
 
-    async def draw(self, stage: str, images: list[Photo], prompt: str) -> Photo:
-        artist = self._draw_modal if on_modal() else self._draw_cloudflare if on_cloudflare() else self._draw_gemini
+    async def draw(self, stage: str, images: list[Photo], prompt: str, person: bool = False) -> Photo:
+        """`person`: the first photo is of whoever wears the clothes, not of a garment."""
+        artist = (partial(self._draw_modal, person=person) if on_modal() else
+                  self._draw_cloudflare if on_cloudflare() else self._draw_gemini)
         for words in (prompt, f"{prompt} {CALMER}"):
             if picture := await artist(stage, images, words):
                 return picture
@@ -294,23 +297,26 @@ class Run:
                     return part.inline_data.data, part.inline_data.mime_type or "image/png"
         raise AgentError("No image came back for that photo. Try a clear full-body one.", 422)
 
-    async def _draw_modal(self, stage: str, images: list[Photo], prompt: str) -> Photo | None:
+    async def _draw_modal(self, stage: str, images: list[Photo], prompt: str, person: bool) -> Photo | None:
         """None when its own check finds nudity."""
         self._admit()
-        model, started = "qwen-image-2.1-turbo", time.monotonic()
+        model, started, breaks = "qwen-image-2.1-turbo", time.monotonic(), 0
         files = [("images", (f"{i}.jpg", *photos.shrink(d, 1024))) for i, (d, _) in enumerate(images)]
-        try:
-            async with _modal() as http:
-                while True:
+        async with _modal() as http:
+            while True:
+                try:
                     res = await http.get(settings.modal_url)   # asleep, it answers 503; asking wakes it
                     if res.status_code == 200:
-                        res = await http.post(settings.modal_url, data={"prompt": prompt}, files=files)
+                        res = await http.post(settings.modal_url, data={"prompt": prompt, "person": person},
+                                              files=files)
                     if res.status_code != 503 or time.monotonic() - started >= WAKE_S:
                         break
-                    await asyncio.sleep(2)
-        except httpx.HTTPError as exc:
-            log.warning("%s/%s model=%s failed: %s", self.name, stage, model, type(exc).__name__)
-            raise AgentError("The image service is busy. Try again in a minute.", 503)
+                except httpx.HTTPError as exc:   # the line can break while the GPU wakes
+                    log.warning("%s/%s model=%s failed: %s", self.name, stage, model, type(exc).__name__)
+                    breaks += 1
+                    if breaks == 3 or isinstance(exc, httpx.TimeoutException):
+                        raise AgentError("The image service is busy. Try again in a minute.", 503)
+                await asyncio.sleep(2)
         if res.status_code not in (200, 204):
             log.warning("%s/%s model=%s failed: HTTP %d", self.name, stage, model, res.status_code)
             if res.status_code in (401, 403, 404):

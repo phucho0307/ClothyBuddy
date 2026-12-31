@@ -11,12 +11,6 @@ import Sheet from './Sheet.jsx'
 
 const BUSY_WAIT = 20000   // ms; the free AI models count requests per minute
 
-async function label(garment) {
-  const { is_clothing: _, ...tags } = await tagGarment(await shrink(toBlob(garment.image), 512))
-  // One labelled before fits were keeps the rest of its label, which may have been corrected by hand.
-  await store.change('garments', garment.id, g => ({ ...g, ...(g.category ? { fit: tags.fit, detail: tags.detail } : tags) }))
-}
-
 const unlabelled = (g) => !g.category || (!g.fit && !['shoes', 'accessory'].includes(g.category))
 
 export default function WardrobeView({ garments, person, wear, reload, tell, goToStyle }) {
@@ -27,6 +21,20 @@ export default function WardrobeView({ garments, person, wear, reload, tell, goT
   const [viewing, setViewing] = useState(false)
   const [chosen, setChosen] = useState(null)   // a Set while selecting, else null
   const [deleting, setDeleting] = useState(false)
+  const [refused, setRefused] = useState([])   // new photos that didn’t clearly show one piece, and `why`
+
+  const label = async (garment) => {
+    let tags
+    try {
+      tags = await tagGarment(await shrink(toBlob(garment.image), 512))
+    } catch (e) {
+      if (e.status !== 422 || garment.category) throw e   // what is already in the wardrobe stays
+      await store.remove('garments', garment.id)
+      return setRefused(r => [...r, { ...garment, why: e.message }])
+    }
+    // One labelled before fits were keeps the rest of its label, which may have been corrected by hand.
+    await store.change('garments', garment.id, g => ({ ...g, ...(g.category ? { fit: tags.fit, detail: tags.detail } : tags) }))
+  }
 
   // Runs three at a time; one failure never stops the rest. What a busy service turned away is tried
   // again at the end, one by one, for as long as that gets any further.
@@ -65,6 +73,7 @@ export default function WardrobeView({ garments, person, wear, reload, tell, goT
   // early or a failed label loses nothing.
   const add = (files) => {
     showAll()   // a photo not read yet is of no kind
+    setRefused([])
     let last
     const saved = new Map(files.map(file => {
       const garment = Promise.resolve(last).then(async () => {
@@ -138,6 +147,18 @@ export default function WardrobeView({ garments, person, wear, reload, tell, goT
         </div>
       </div>
       {error && <p role="alert" className="error">{error}</p>}
+      {refused.length > 0 && (
+        <section className="refused" aria-label="Not added">
+          <h2>Not added</h2>
+          {[...new Set(refused.map(r => r.why))].map(why => (
+            <div key={why}>
+              <span>{refused.filter(r => r.why === why).map(r => <Photo key={r.id} image={r.image} alt="" />)}</span>
+              <p role="alert">{why}</p>
+            </div>
+          ))}
+          <button onClick={() => setRefused([])}>OK</button>
+        </section>
+      )}
       {unread.length > 0 && (
         <button className="retry" onClick={() => process(unread, label)}>Read {unread.length} again</button>
       )}
@@ -145,7 +166,7 @@ export default function WardrobeView({ garments, person, wear, reload, tell, goT
       {available === 0 && !progress && (
         <div className="empty">
           <Pieces />
-          <p>One item per photo.</p>
+          <p>One clear photo per item.</p>
         </div>
       )}
 

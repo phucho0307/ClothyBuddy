@@ -2261,6 +2261,106 @@
      "s3"
     ],
     "at_least": 2
+   },
+   {
+    "name": "business, only sweatpants left",
+    "said": "professional business man, no jeans",
+    "context": "",
+    "wear": "men",
+    "brief": {
+     "style": "professional business menswear",
+     "month": "December 2026",
+     "summary": "",
+     "palette": [],
+     "refuses": [
+      "jeans"
+     ],
+     "rules": [
+      {
+       "kind": "garment",
+       "text": "navy blue suit"
+      },
+      {
+       "kind": "garment",
+       "text": "white dress shirt"
+      },
+      {
+       "kind": "garment",
+       "text": "leather oxford shoes"
+      },
+      {
+       "kind": "garment",
+       "text": "burgundy silk tie"
+      }
+     ]
+    },
+    "garments": [
+     {
+      "id": "z",
+      "category": "outerwear",
+      "type": "blazer",
+      "colour": "dark grey",
+      "fabric": "wool",
+      "detail": "notch lapel"
+     },
+     {
+      "id": "w",
+      "category": "top",
+      "type": "button-up shirt",
+      "colour": "black",
+      "fabric": "cotton",
+      "detail": "collar"
+     },
+     {
+      "id": "v",
+      "category": "top",
+      "type": "v-neck sweater",
+      "colour": "navy blue",
+      "fabric": "cotton knit",
+      "detail": "long sleeves"
+     },
+     {
+      "id": "p",
+      "category": "bottom",
+      "type": "sweatpants",
+      "colour": "grey",
+      "fabric": "fleece",
+      "detail": "elastic waist"
+     },
+     {
+      "id": "j",
+      "category": "bottom",
+      "type": "jeans",
+      "colour": "blue",
+      "fabric": "denim",
+      "detail": "straight"
+     },
+     {
+      "id": "h",
+      "category": "shoes",
+      "type": "high-top basketball sneakers",
+      "colour": "white",
+      "fabric": "leather",
+      "detail": "air sole"
+     },
+     {
+      "id": "k",
+      "category": "shoes",
+      "type": "high-top sneakers",
+      "colour": "black",
+      "fabric": "canvas",
+      "detail": "laces"
+     }
+    ],
+    "must_not": [
+     "j"
+    ],
+    "must_any": [
+     "z",
+     "w"
+    ],
+    "at_least": 2,
+    "says_missing": true
    }
   ]
  },

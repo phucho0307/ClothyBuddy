@@ -13,7 +13,20 @@ RuleKind = Literal["garment", "colour", "fabric", "silhouette", "accessory", "av
 # --- Tagging ---------------------------------------------------------------
 
 class GarmentTags(BaseModel):
-    is_clothing: bool = Field(description="False if the photo has no wearable item")
+    # Three small questions, not one: a small model asked only "is it one piece?" let through whole outfits, and
+    # photos too dark to tell blue from black.
+    person: Literal["none", "part", "whole"] = Field(description=(
+        "How much of a person or mannequin the photo shows. whole: the head and the legs are both in it. part: less than "
+        "that, such as only the upper body, the legs, the feet or a hand"))
+    photo: Literal["one", "several", "other"] = Field(description=(
+        "What is in the photo. one: its subject is a single garment, pair of shoes or accessory, lying, hanging or worn. "
+        "What shows under or next to a worn one does not count, such as the shirt under a jacket or the shoes below "
+        "trousers. several: two or more pieces with no one subject: an outfit laid out or worn, a pile, a rack, a "
+        "collage. other: nothing to wear in an outfit, such as furniture, food, an animal, a place or a screen"))
+    view: Literal["clear", "dark", "blurry", "far", "cut off"] = Field(description=(
+        "How well that piece can be seen. dark: so little light that its real colour is lost. blurry: out of focus, its "
+        "edges and fabric smeared. far: so small that its details are lost. cut off: a close-up of one part or of bare "
+        "fabric, so its shape is not seen. clear: none of these"))
     category: Category = Field(description="onepiece is a dress or jumpsuit, worn with no bottom. A bodysuit is a top")
     type: str = Field(description="Specific type, e.g. 'pleated midi skirt'")
     colour: str
@@ -219,11 +232,13 @@ class NeedsCheck(BaseModel):
 class Box(BaseModel):
     photo: int = Field(description="Photo number")
     box_2d: list[int] = Field(description="ymin, xmin, ymax, xmax of the garment, each from 0 to 1000")
+    worn: str = Field("", description="Bags and accessories only: where on the body it goes")
 
 
 class Boxes(BaseModel):
     boxes: list[Box]
     scene: str = ""   # a place to be photographed in
+    poses: list[str] = []   # and ways to stand or walk there
 
 
 # --- Week plan -------------------------------------------------------------

@@ -150,8 +150,8 @@ wardrobes = st.lists(st.tuples(st.sampled_from(CATS), st.sampled_from(["black", 
     lambda pieces: [{"id": f"g{n}", "category": c, "type": f"{c} {n}", "colour": hue} for n, (c, hue) in enumerate(pieces)])
 ids = st.sampled_from([*(f"g{n}" for n in range(9)), "ghost"])
 def answers(looks):
-    return looks.map(lambda looks: OutfitSet.model_validate(
-        {"outfits": [{"name": "L", "why": "", "missing": "", "item_ids": i} for i in looks]}))
+    return st.tuples(looks, st.sampled_from(["", "red bottom"])).map(lambda out: OutfitSet.model_validate(
+        {"outfits": [{"name": "L", "why": "", "missing": out[1], "item_ids": i} for i in out[0]]}))
 
 
 anything = answers(st.lists(st.lists(ids, max_size=5), max_size=4))
@@ -168,11 +168,25 @@ def cores(garments):
 
 
 def sensible(garments, must):
-    """Outfits a good model could return, most of them with what the person must wear."""
+    """Outfits a good model could return, most of them with what the person must wear, some without a top or bottom."""
     extra = [g["id"] for g in garments if g["category"] in ("outerwear", "shoes", "accessory")]
-    look = st.tuples(st.sampled_from(cores(garments)), st.lists(st.sampled_from(extra), max_size=3) if extra else st.just([]),
+    core = st.tuples(st.sampled_from(cores(garments)), st.sampled_from([0, 0, 0, 1, -1])).map(
+        lambda pick: pick[0] if len(pick[0]) == 1 or not pick[1] else pick[0][:pick[1]])
+    look = st.tuples(core, st.lists(st.sampled_from(extra), max_size=3) if extra else st.just([]),
                      st.sampled_from([must, must, []])).map(lambda parts: [*dict.fromkeys(sum(parts, []))])
     return answers(st.lists(look, min_size=1, max_size=4))
+
+
+def finished(look, garments, must):
+    """Whether an outfit is good once it has a top, a bottom and shoes, as far as they own them."""
+    kinds = {g["id"]: g["category"] for g in garments}
+    worn = {kinds.get(i) for i in look}
+    if None in worn or not worn & {"top", "bottom", "onepiece", "outerwear"}:
+        return False
+    for kind in {"shoes"} if "onepiece" in worn else {"top", "bottom", "shoes"}:
+        if kind not in worn and (own := sorted((i for i in kinds if kinds[i] == kind), key=lambda i: i not in must)):
+            look = [*look, own[0]]
+    return not stages.look_problems(look, kinds, "") and {*must} <= {*look}
 
 
 def possible(garments, must):
@@ -211,8 +225,7 @@ def test_there_are_always_outfits_that_follow_the_person_or_say_why_not(garments
             if stage == "compose":
                 down.append(out is BUSY)
                 first.extend([] if out is BUSY or needed else [
-                    o for o in out.outfits if not red & {*o.item_ids} and {*must} <= {*o.item_ids}
-                    and not stages.look_problems(o.item_ids, {g["id"]: g["category"] for g in garments}, "")])
+                    o for o in out.outfits if finished(o.item_ids, [g for g in garments if g["id"] not in red], must)])
             return out
 
         calls = play(mp, script)
@@ -232,6 +245,9 @@ def test_there_are_always_outfits_that_follow_the_person_or_say_why_not(garments
             assert bool(red & {*o.item_ids}) == needed == ("ruled out" in o.why)
         assert needed == ("You said no red" in res.note)
         assert len({bool(asked & {*o.item_ids}) for o in made}) == 1, "some have what they asked for, some don't"
+        shoes = {g["id"] for g in garments if g["category"] == "shoes"} - red
+        assert not shoes or all(shoes & {*o.item_ids} for o in made), "left the shoes out"
+        assert "No red bottom" not in res.note or not {("bottom", "red")} & {(g["category"], g["colour"]) for g in garments}
 
 
 # --- Week planner ----------------------------------------------------------

@@ -29,7 +29,7 @@ npm test
 - `GEMINI_API_KEY`: every text and vision call.
 - `TAVILY_API_KEY`: web search. Without it a new style gets no rules, and the brief says why; the agent never guesses.
 - `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`: free pictures, about 75 a day with FLUX.2 klein 4B. `CLOUDFLARE_IMAGE_MODEL` can name FLUX.2 dev instead: sharper, about 4 a day. Without the keys Gemini draws, which needs billing.
-- `MODAL_URL` + `MODAL_KEY` + `MODAL_SECRET`: when set, Qwen-Image-2.1-Turbo on a rented GPU draws instead, about $0.10 for 3 pictures. Its licence allows testing, not a public app.
+- `MODAL_URL` + `MODAL_KEY` + `MODAL_SECRET`: when set, Qwen-Image-2.1-Turbo on a rented GPU draws instead, about $0.11 for 3 pictures. Its licence allows testing, not a public app.
 - `AGENT_DAILY_USD`: spend cap per day.
 
 ## Where things are
@@ -37,7 +37,7 @@ npm test
 `backend/agent/`:
 
 - `style_graph.py`: LangGraph that researches a style. Junk guard, gate (style / vague / nonsense / unsafe), one question via `interrupt`, then search, store, retrieve, check, one follow-up search, and once the same for a wider style. "Surprise me" skips all that.
-- `dress_graph.py`: LangGraph that builds outfits. Read the words added under the brief, filter the wardrobe (code takes out what the person refuses), compose, check (a model also checks the person's needs, which outrank the brief), one repair, score. `must_wear` is in every outfit; `note` says why they aren't quite what was asked. No checkpointer.
+- `dress_graph.py`: LangGraph that builds outfits. Read the words added under the brief, filter the wardrobe (code takes out what the person refuses), compose, check (code adds the closest trousers or shoes a model left out; a model also checks the person's needs, which outrank the brief), one repair, score. `must_wear` is in every outfit; `note` says why they aren't quite what was asked. No checkpointer.
 - `plan.py`: a week of events (work 9–5, leg day...) and the wardrobe in, one outfit per event out, in one call. Code checks that tops and bottoms aren't worn two days running, and dresses what the model left out.
 - `stages.py`: the prompts, the code that checks what models return, and drawing. `photos.py` first cuts each garment out of its photo, because a drawing copies any face it is shown.
 - `knowledge.py`: chunking, embeddings and retrieval over public pages (sqlite-vec). `store.py`: SQLite for briefs, aliases, rule feedback, daily spend and content-free traces. `schemas.py`: typed contracts.
@@ -59,6 +59,7 @@ npm test
 - **Wardrobe, photos and saved looks stay on the device.** The server never stores them; `agent.db` holds only public style research, briefs and counts.
 - **The stage that reads the web never sees a wardrobe or photo**, and the stages that do have no web access.
 - **Always return outfits, with the reason when they aren't quite what was asked.** When no model answers, code combines them (`plain`); those never replace ones a model chose. Refuse only unsafe text, keyboard mash, text still not about clothes after one question, or a wardrobe that can't make one outfit.
+- **A photo joins the wardrobe only if it clearly shows one wearable piece.** `/tag` answers any other with a 422 and the reason, and the page takes it out. Clothes already labelled stay.
 - Every model or search call goes through `Run`, which enforces call and spend caps in code. Logs never contain content.
 - A style rule is shown only if 2+ separate sites back it; briefs are cached only when verified.
 - `truststore` must be injected before other imports in `main.py`; some machines intercept TLS.

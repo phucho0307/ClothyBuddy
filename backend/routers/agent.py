@@ -36,7 +36,7 @@ async def _read(file: UploadFile, label: str) -> Photo:
     return data, mime
 
 
-@router.post("/tag", response_model=GarmentTags)
+@router.post("/tag", response_model=GarmentTags, response_model_exclude={"person", "photo", "view"})
 @limiter.limit("120/hour;400/day")
 async def tag(request: Request, image: UploadFile = File(...)):
     data, mime = await _read(image, "Photo")
