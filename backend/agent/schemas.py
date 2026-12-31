@@ -15,14 +15,14 @@ RuleKind = Literal["garment", "colour", "fabric", "silhouette", "accessory", "av
 class GarmentTags(BaseModel):
     # Three small questions, not one: a small model asked only "is it one piece?" let through whole outfits, and
     # photos too dark to tell blue from black.
-    person: Literal["none", "part", "whole"] = Field(description=(
-        "How much of a person or mannequin the photo shows. whole: the head and the legs are both in it. part: less than "
-        "that, such as only the upper body, the legs, the feet or a hand"))
+    person: Literal["none", "hand", "worn"] = Field(description=(
+        "Whether a person is in the photo. worn: someone wears the piece, or more of them shows than a hand, such as "
+        "their torso, legs or feet. A ring or watch on a hand or wrist is worn. hand: only the hand or arm that holds the piece "
+        "up. none: nobody. A mannequin, a dress form or a hanger is nobody"))
     photo: Literal["one", "several", "other"] = Field(description=(
-        "What is in the photo. one: its subject is a single garment, pair of shoes or accessory, lying, hanging or worn. "
-        "What shows under or next to a worn one does not count, such as the shirt under a jacket or the shoes below "
-        "trousers. several: two or more pieces with no one subject: an outfit laid out or worn, a pile, a rack, a "
-        "collage. other: nothing to wear in an outfit, such as furniture, food, an animal, a place or a screen"))
+        "What is in the photo. one: a single garment, pair of shoes or accessory, also when it is shown twice, front and "
+        "back. several: two or more different pieces, such as an outfit or a suit, worn, hanging or laid out, a pile, a "
+        "rack or a collage. other: nothing to wear in an outfit, such as furniture, food, an animal, a place or a screen"))
     view: Literal["clear", "dark", "blurry", "far", "cut off"] = Field(description=(
         "How well that piece can be seen. dark: so little light that its real colour is lost. blurry: out of focus, its "
         "edges and fabric smeared. far: so small that its details are lost. cut off: a close-up of one part or of bare "
@@ -32,8 +32,11 @@ class GarmentTags(BaseModel):
     colour: str
     fabric: str = Field(description="Best guess, e.g. 'velvet', 'denim'")
     detail: str = Field(description="What else a stylist would want to know, comma separated, under 15 words: neckline, "
-                                    "sleeve length, rise or length, pattern, logo or print, hardware. Only what it has, "
-                                    "never what it lacks")
+                                    "sleeve length, rise or length, pattern, logo or print and whether it is on the "
+                                    "back, hardware. Only what it has, never what it lacks")
+    # For the page, which puts the photo of a back with that of its front.
+    side: Literal["front", "back"] = Field(description="Which side of the piece is seen. front when both are, or when it "
+                                                       "has no back")
     fit: Fit = Field(description="How close to the body it is cut: fitted hugs it (slim, skinny, stretch), loose hangs "
                                  "away from it (wide, oversized, baggy, flowing). none for shoes and accessories")
     warmth: Literal["light", "medium", "warm"]
@@ -78,6 +81,22 @@ class Wishes(BaseModel):
     """The same two lists, from what someone adds once the brief is there."""
     wants: Wants
     refuses: Refuses
+
+
+class NeverWorn(BaseModel):
+    # Two small questions, not one list: asked for a list, a small model gave "pants" one time and seven kinds the next.
+    line: int = Field(description="Number of the line that names it")
+    english: str = Field(description="One thing they named, in plain English whatever they typed, 1 to 3 words")
+    kinds: list[str] = Field(description="Every kind of piece that it covers, common or not, each by the name shops use "
+                                         "and as narrow as what they said. Empty for a colour, fabric, print, detail or "
+                                         "fit, and for what is one kind already")
+    # Last, because asked first it stopped the model from listing leopard and zebra under animal prints.
+    about: Literal["piece", "look"] = Field(description="piece: a kind of clothes, shoes or accessory. look: a colour, "
+                                                        "fabric, print, detail or fit, whatever the piece")
+
+
+class NeverList(BaseModel):
+    things: list[NeverWorn] = Field(description="Each thing they named, apart. Empty if they named none")
 
 
 # --- Research --------------------------------------------------------------
@@ -176,19 +195,30 @@ class Garment(BaseModel):
     type: str = Field(max_length=80)
     colour: str = Field(max_length=60)
     fabric: str = Field(default="", max_length=60)
-    detail: str = Field(default="", max_length=120)
+    detail: str = Field(default="", max_length=240)   # from every photo of it
     fit: Fit = "none"   # also when it was labelled before fits were
     warmth: Literal["light", "medium", "warm"] = "medium"
 
 
-class ComposeRequest(BaseModel):
+class Person(BaseModel):
+    """What someone told the app about themselves on first launch. It is kept on their device and comes with each
+    request that sees their clothes, never with a search."""
+    wear: Wear = "both"
+    about: str = Field(default="", max_length=600)   # their answers, a line each
+    never: list[Named] = Field(default=[], max_length=80)   # what they never wear, in English like the labels
+
+
+class NeverRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=200)
+
+
+class ComposeRequest(Person):
     brief: StyleBrief
     # The request in the user's own words. Only outfit building sees it; never searched or stored.
     said: str = Field(default="", max_length=400)
     garments: list[Garment] = Field(max_length=200)
     must_wear: list[Annotated[str, Field(max_length=40)]] = Field(default=[], max_length=5)   # ids, for every outfit
     context: str = Field(default="", max_length=240)
-    wear: Wear = "both"
 
 
 class Outfit(BaseModel):
@@ -298,10 +328,9 @@ class Planned(PlanSet):
     error: str = ""          # why no model could dress a single one
 
 
-class PlanRequest(BaseModel):
+class PlanRequest(Person):
     events: list[PlanEvent] = Field(min_length=1, max_length=28)
     garments: list[Garment] = Field(max_length=200)
     # Looks the user is keeping; only the other events are dressed, around them.
     keep: list[PlannedLook] = Field(default=[], max_length=28)
     vibe: str = Field(default="", max_length=80)
-    wear: Wear = "both"

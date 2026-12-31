@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import Photo from './Photo.jsx'
+import { sidesOf } from './images.js'
 
 export const CATEGORIES = [
   ['top', 'Tops'], ['bottom', 'Bottoms'], ['onepiece', 'Dresses and one-pieces', 'Dresses'],
@@ -49,9 +50,34 @@ export function Grid({ items, chosen, reading, onPick }) {
             <Photo image={g.image} alt={g.away ? `${nameOf(g)}, set aside` : nameOf(g)} />
             {!g.category && <span aria-hidden="true">{reading ? '…' : '?'}</span>}
             {g.away && <Hidden />}
+            {g.more?.length > 0 && <i>{g.more.slice(0, 2).map(s => <Photo key={s.id} image={s.image} alt="" />)}</i>}
           </button>
         </li>
       ))}
     </ul>
+  )
+}
+
+// A piece up close: one photo big, and all of them small below it, to press. `add` goes after them; `children` gets
+// the one that is shown, and what shows another.
+export function Sides({ piece, alt, className, add, children }) {
+  const [id, setId] = useState(piece.id)
+  const sides = sidesOf(piece)
+  const shown = sides.find(s => s.id === id) || piece
+  return (
+    <div className="sides">
+      <Photo image={shown.image} alt={alt} className={className} />
+      {(sides.length > 1 || add) && (
+        <div className="pieces">
+          {sides.length > 1 && sides.map((s, n) => (
+            <button key={s.id} type="button" aria-label={`Photo ${n + 1}`} aria-pressed={s === shown} onClick={() => setId(s.id)}>
+              <Photo image={s.image} alt="" />
+            </button>
+          ))}
+          {add}
+        </div>
+      )}
+      {children?.(shown, setId)}
+    </div>
   )
 }

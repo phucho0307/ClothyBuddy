@@ -77,6 +77,40 @@ header.bar { position: sticky; top: 0; z-index: 5; max-width: none; background: 
 .start .wear { margin: 0 0 1.25rem; }
 .device .wear { margin-top: 1.25rem; }
 
+/* Questions about them, one at a time */
+.asking, .one, .part { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
+.asking { margin-bottom: 2.5rem; }
+.steps { display: flex; align-items: center; gap: 1.25rem; }
+.steps > div { flex: 1; height: 3px; border-radius: var(--r-sm); background: var(--raised-2); }
+.steps i { display: block; height: 100%; border-radius: inherit; background: var(--red); transition: width .3s var(--ease); }
+.steps button { padding-inline: .25rem; border-color: transparent; background: none; color: var(--dim); }
+.one { align-content: start; min-height: 20rem; animation: rise .3s var(--ease); }   /* Next stays in one place */
+.one > p { margin-top: -1rem; color: var(--dim); text-wrap: balance; }
+.asking .title { font-size: clamp(1.6rem, 1.3rem + 1.8vw, 2.2rem); font-stretch: 112%; font-weight: 750; line-height: 1.1; letter-spacing: -.02em; text-wrap: balance; }
+.asking .title:focus { outline: none; }
+.part { gap: .6rem; }
+.part input:not([type=range]) { min-height: 3.5rem; padding-inline: 1.1rem; }
+.part .wear-label, .slide .wear-label { margin: 0; }
+.choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.choices button { justify-content: flex-start; min-height: 3.5rem; line-height: 1.25; text-align: left; }
+.choices [aria-pressed=true] { color: #fff; background: var(--red); border-color: var(--red); }
+.choices.short { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.choices.short button { justify-content: center; padding-inline: 0; }
+.slide { display: grid; grid-template-columns: auto minmax(0, 1fr) 2.75rem; align-items: center; min-height: 5.5rem; column-gap: .9rem; }
+.slide output { font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Drawn here: what is left of the browser's own track is white. */
+.slide input { appearance: none; grid-column: 1 / -1; width: 100%; height: 2.75rem; cursor: pointer; background: linear-gradient(90deg, var(--red) var(--at), var(--line-strong) 0) center / 100% 3px no-repeat; }
+.slide input::-webkit-slider-thumb { appearance: none; width: 1.5rem; height: 1.5rem; border: 0; border-radius: var(--r-sm); background: var(--text); }
+.slide input::-moz-range-thumb { width: 1.5rem; height: 1.5rem; border: 0; border-radius: var(--r-sm); background: var(--text); }
+.slide.unset input { opacity: .55; }
+.sheet .one { min-height: 0; }
+.sheet .asking { margin: 0; }
+.known { display: flex; flex-wrap: wrap; gap: .4rem; }
+.known button { min-height: 2.4rem; margin: 0; padding: .25rem .8rem; font-size: .9rem; }
+.known button { max-width: 100%; text-align: left; line-height: 1.35; }
+.known span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.known small { margin-right: .3rem; color: var(--dim); font-size: 1em; font-weight: 500; }
+
 /* Controls */
 :where(button, .file, input, select, textarea) { font: inherit; color: inherit; border-radius: var(--r-sm); }
 :where(button, .file) {
@@ -94,12 +128,12 @@ button:disabled { cursor: default; color: var(--dim); opacity: .7; }
 .file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
 .file input:disabled { cursor: default; }
 .file:focus-within { outline: 2px solid var(--red-bright); outline-offset: 3px; }
-input:not([type=checkbox], [type=file]), select {
+input:not([type=checkbox], [type=file], [type=range]), select {
   width: 100%; min-height: 2.75rem; padding: .5rem .85rem;
   background: var(--raised); border: 1px solid var(--line-strong);
   transition: border-color .15s, box-shadow .15s;
 }
-input:not([type=checkbox], [type=file]):focus, select:focus { outline: none; border-color: var(--red); box-shadow: 0 0 0 3px rgb(216 17 27 / .25); }
+input:not([type=checkbox], [type=file], [type=range]):focus, select:focus { outline: none; border-color: var(--red); box-shadow: 0 0 0 3px rgb(216 17 27 / .25); }
 ::placeholder { color: #8f8684; opacity: 1; }
 .field { display: grid; gap: .35rem; width: 100%; font-size: .8rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); }
 .field input, .field select { font-size: 1rem; letter-spacing: 0; text-transform: none; color: var(--text); }
@@ -191,6 +225,8 @@ summary { cursor: pointer; width: fit-content; padding-block: .3rem; }
 .pieces .add { color: var(--dim); background: none; }
 .pieces .add::after { box-shadow: none; border: 1px dashed var(--line-strong); }
 .pieces .add svg { width: 1.25rem; height: 1.25rem; }
+.pieces .file { flex-direction: column; gap: 0; min-height: 0; aspect-ratio: 3 / 4; padding: 0; border: 1px dashed var(--line-strong); font-size: .75rem; }
+.pieces [aria-pressed=true]::after { box-shadow: inset 0 0 0 2px var(--red); }
 
 /* The clothes every outfit has to include, and why the outfits are not quite what was asked. */
 .must { display: flex; align-items: center; gap: .9rem; margin-top: 1rem; }
@@ -268,6 +304,9 @@ summary { cursor: pointer; width: fit-content; padding-block: .3rem; }
 .grid button:disabled { opacity: 1; }
 .grid button:disabled img { opacity: .5; }
 .grid span { position: absolute; top: .4rem; right: .4rem; z-index: 1; width: 1.6rem; line-height: 1.6rem; border-radius: var(--r-sm); background: var(--red); font-size: .85rem; font-weight: 700; }
+/* The other photos of a piece, in the corner of the main one. */
+.grid i { position: absolute; right: .3rem; bottom: .3rem; z-index: 1; display: flex; justify-content: flex-end; gap: 3px; width: calc(100% - .6rem); }
+.grid i img { width: 29%; border-radius: 2px; outline: 1px solid rgb(11 10 10 / .7); }
 .retry { margin-top: 1rem; }
 .heading [aria-pressed=true] { border-color: var(--text); }
 .away img { filter: grayscale(1) brightness(.45); }
@@ -382,15 +421,19 @@ dialog form { display: grid; gap: .9rem; align-content: start; }
 .sheet .outfit { padding: 0; border: 0; background: none; animation: none; }
 .sheet .outfit > * { margin-inline: 0; }
 .sheet .caption h2 { display: none; }   /* already the title */
+.sides { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; min-width: 0; }
+.sheet-body > .sides .pieces { justify-content: center; }
 .sheet .closeup { max-height: 58dvh; margin-inline: auto; border-radius: var(--r-sm); }
 .sheet .peek { justify-self: center; }
 .sheet .peek .frame { width: auto; max-height: 58dvh; }
 .sheet .outfit .collage { max-height: 40dvh; }
 
 .editor { width: min(46rem, calc(100vw - 2rem)); }
-.editor form { grid-template-columns: 1fr 1.1fr; gap: .9rem 1.5rem; }
-.editor form > img { grid-row: span 2; width: 100%; height: 100%; min-height: 20rem; object-fit: cover; border-radius: var(--r-sm); background: var(--raised-2); }
-.editor .foot { grid-column: 1 / -1; }
+.editor form { grid-template: auto 1fr / 1fr 1.1fr; gap: .9rem 1.5rem; }
+.editor .sides { grid-row: span 2; grid-template-rows: minmax(0, 1fr); }
+.editor .sides > img { width: 100%; height: 100%; min-height: 20rem; object-fit: cover; border-radius: var(--r-sm); background: var(--raised-2); }
+.editor .refused { grid-column: 1 / -1; order: 1; margin: 0; }
+.editor .foot { grid-column: 1 / -1; order: 1; }
 .fields { display: grid; align-content: start; gap: .9rem; }
 .fields.rest { grid-template-columns: 1fr 1fr; }
 .fields.rest > :nth-child(3) { grid-column: 1 / -1; }
@@ -516,9 +559,12 @@ dialog form { display: grid; gap: .9rem; align-content: start; }
   .sheet > header { padding-left: 1rem; }
   .sheet-body { padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom)); }
   .foot { bottom: calc(-1rem - env(safe-area-inset-bottom)); margin: .4rem -1rem calc(-1rem - env(safe-area-inset-bottom)); padding: .75rem 1rem calc(.75rem + env(safe-area-inset-bottom)); }
-  .editor form { grid-template-columns: 7.5rem minmax(0, 1fr); gap: .9rem; }
-  .editor form > img { grid-row: auto; min-height: 0; height: auto; aspect-ratio: 3 / 4; }
-  .fields.rest { grid-column: 1 / -1; }
+  .editor form { grid-template: none / 7.5rem minmax(0, 1fr); gap: .9rem; }
+  /* The small photos get the whole width, under the big one and the fields next to it. */
+  .editor .sides { display: contents; }
+  .editor .sides > img { min-height: 0; height: auto; aspect-ratio: 3 / 4; }
+  .editor .sides > div { grid-column: 1 / -1; order: 1; }
+  .fields.rest { grid-column: 1 / -1; order: 1; }
   .fields:not(.rest) { align-content: space-evenly; }
   .lightbox { padding: 1rem; }
   .lightbox img { max-height: calc(100dvh - 2rem); }

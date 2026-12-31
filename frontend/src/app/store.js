@@ -37,10 +37,10 @@ export const get = (store, id) => run([store], 'readonly', tx => tx.objectStore(
 export const put = (store, value) => run([store], 'readwrite', tx => { tx.objectStore(store).put(value) })
 export const remove = (store, id) => run([store], 'readwrite', tx => { tx.objectStore(store).delete(id) })
 // Reads, changes and writes one row in a single step, so two pictures that finish together can't
-// undo each other. Does nothing if the row is gone.
+// undo each other. Does nothing if the row is gone. `fn` may give several rows, when one is split.
 export const change = (store, id, fn) => run([store], 'readwrite', tx => {
   const rows = tx.objectStore(store)
-  rows.get(id).onsuccess = (e) => { if (e.target.result) rows.put(fn(e.target.result)) }
+  rows.get(id).onsuccess = (e) => { if (e.target.result) [].concat(fn(e.target.result)).forEach(row => rows.put(row)) }
 })
 export const eraseAll = () =>
   run(STORES, 'readwrite', tx => { STORES.forEach(s => tx.objectStore(s).clear()) })
@@ -48,6 +48,9 @@ export const eraseAll = () =>
 // Not crypto.randomUUID: that is missing when testing on a phone over plain http.
 export const newId = () =>
   [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, '0')).join('')
+
+// What they told about themselves. `read` is what a model made of the words they typed, and has a row of its own.
+export const saveAbout = ({ read, ...answers }) => put('kv', { ...answers, id: 'about' })
 
 // Ask the browser not to evict our data when space runs low.
 export const keepData = () => navigator.storage?.persist?.().catch(() => false)

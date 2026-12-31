@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import * as store from './store.js'
+import { told } from './about.js'
 import { answerQuestion, composeOutfits, researchStyle, sendFeedback, suggestPieces } from './client.js'
 import { shrink, toStored } from './images.js'
 import { pictureOf, piecesOf, together, useDrawing } from './looks.js'
@@ -11,7 +12,7 @@ import { FileButton, Grow, Lines, MATCHING, Working } from './Controls.jsx'
 
 const EXAMPLES = ['Goth', 'Y2K', 'Old money', 'Surprise me']
 
-export default function StyleView({ garments, looks, person, wear, opened, onOpen, reload, tell, goToWardrobe }) {
+export default function StyleView({ garments, looks, person, wear, about, opened, onOpen, reload, tell, goToWardrobe }) {
   const [typed, setTyped] = useState('')
   // The result on screen: { id, typed, said, context, must, brief, skipped, outfits, note, simple, buy }. The last three:
   // why the outfits are not quite what was asked, whether code picked them because no AI could, and what to buy.
@@ -27,7 +28,7 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
   const [nudged, setNudged] = useState(0)   // bumps to replay the glow
   const [advising, setAdvising] = useState([])   // the results whose pieces to buy are being named or drawn
   const stop = useRef(null)
-  const [work, draw] = useDrawing(person, garments)
+  const [work, draw] = useDrawing(person, garments, about)
 
   const available = garments.filter(g => !g.away)   // set-aside clothes count as not there
   const ready = available.filter(g => g.category)
@@ -134,7 +135,7 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
     setBusy(from.id)
     const { brief, skipped, said, context, must } = from
     const rules = brief.rules.filter((_, i) => !skipped.includes(i))
-    const asked = { brief: { ...brief, rules }, garments: now.current, context, wear, said }
+    const asked = { brief: { ...brief, rules }, garments: now.current, context, wear, said, ...told(about) }
     const { outfits: made, note, error } = await composeOutfits({ ...asked, must }, signal)
     const simple = !!error
     if (simple && from.outfits.length && !from.simple) throw new Error(error)   // they never replace what an AI chose

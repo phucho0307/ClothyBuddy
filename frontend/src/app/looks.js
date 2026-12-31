@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { build } from './about.js'
 import { drawLook } from './client.js'
 import { toStored } from './images.js'
 
@@ -25,15 +26,16 @@ export const pictureOf = (look) => (look.mine || asMade(look)) && look.image || 
 
 // Draws looks and remembers which are under way or failed: [{ [look id]: { drawing, failed } }, draw].
 // `keep` stores what a finished picture changes.
-export function useDrawing(person, garments) {
+export function useDrawing(person, garments, about) {
   const [work, setWork] = useState({})
   const now = useRef()
-  now.current = [person, garments]   // a search can end long after it began, with clothes added since
+  now.current = { person, garments, about }   // a search can end long after it began, with clothes added since
   const set = (id, state) => setWork(w => ({ ...w, [id]: state }))
   const draw = async (look, scene, keep) => {
     set(look.id, { drawing: true })
     try {
-      const image = await toStored(await drawLook(...now.current, look.item_ids, scene))
+      const { person, garments, about } = now.current
+      const image = await toStored(await drawLook(person, garments, look.item_ids, scene, build(about)))
       await keep({ image, made: look.item_ids, ...(!asMade(look) && { why: '', missing: '' }) })
       set(look.id, {})
     } catch (e) {

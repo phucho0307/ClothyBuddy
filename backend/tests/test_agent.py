@@ -18,8 +18,8 @@ from PIL import Image
 
 from agent import dress_graph, harness, knowledge, photos, plan, stages, store, style_graph, suggest
 from agent.harness import AgentError, Run
-from agent.schemas import (Boxes, ComposeRequest, DraftBrief, GarmentTags, GateVerdict, NeedsCheck, OutfitSet, PlanEvent,
-                           PlanSet, ToBuyList, Wishes)
+from agent.schemas import (Boxes, ComposeRequest, DraftBrief, GarmentTags, GateVerdict, NeedsCheck, NeverList, OutfitSet,
+                           PlanEvent, PlanRequest, PlanSet, ToBuyList, Wishes)
 from config import settings
 from main import app
 from routers.agent import _until_left, limiter
@@ -1109,7 +1109,16 @@ def test_a_refused_piece_is_worn_only_when_nothing_else_is_left_and_it_says_so(a
     ("crop tops", "cropped tee", "top", True), ("heels", "heeled sandals", "shoes", True), ("stripes", "striped shirt", "top", True),
     ("caps", "cap sleeve tee", "top", False), ("lace", "lace-up boots", "shoes", False), ("prints", "printed dress", "onepiece", True),
     ("fitted tops", "relaxed fit polo", "top", False), ("accessories", "gold hoops", "accessory", True),
-    ("hoodies", "zip hoodie", "top", True), ("hoody", "grey hoodie", "top", True), ("jerseys", "football jersey", "top", True)])
+    ("hoodies", "zip hoodie", "top", True), ("hoody", "grey hoodie", "top", True), ("jerseys", "football jersey", "top", True),
+    ("ties", "silk tie", "accessory", True), ("ties", "bow tie", "accessory", True), ("neckties", "striped tie", "accessory", True),
+    ("ties", "wrap dress with a tie waist", "onepiece", False), ("ties", "tie-dye tee", "top", False), ("ties", "dress, waist tie", "onepiece", False),
+    ("v-necks", "v-neck tee", "top", True), ("v-necks", "crew neck tee", "top", False), ("heels", "loafers, low heel", "shoes", False),
+    ("heels", "pumps, high heel", "shoes", True), ("big logos", "tee, large logo", "top", True), ("big logos", "polo, small logo", "top", False), ("tight things", "tight fit tee", "top", True),
+    ("heels", "black pumps", "shoes", True), ("heels", "wedge sandals", "shoes", True), ("heels", "ballet pumps", "shoes", False),
+    ("heels", "trainers, heel tab logo", "shoes", False), ("stilettos", "block heel boots", "shoes", False),
+    ("bare shoulders", "off-the-shoulder top", "top", True), ("bare shoulders", "strapless gown", "onepiece", True),
+    ("bare shoulders", "off-white shoulder bag", "accessory", False), ("bare shoulders", "blazer, padded shoulders", "outerwear", False),
+    ("scarves", "wool scarf", "accessory", True), ("miniskirts", "denim mini skirt", "bottom", True), ("skirts", "denim mini skirt", "bottom", True)])
 def test_a_refusal_removes_what_it_names_and_nothing_else(refused, label, category, gone):
     piece = ComposeRequest.model_validate({"brief": BRIEF, "garments": [garment("x", category, label, "")]}).garments[0]
     assert dress_graph._named(piece, dress_graph._names([refused])) is gone
@@ -1528,35 +1537,31 @@ def test_avoided_pieces_are_dropped_after_the_model(monkeypatch):
 
 # --- Tag and render --------------------------------------------------------
 
-TAGS = dict(category="top", type="knit", colour="black", fabric="", detail="", fit="loose", warmth="warm")
+TAGS = dict(category="top", type="knit", colour="black", fabric="", detail="", side="front", fit="loose", warmth="warm")
 
 
 def send_photo(api):
     return api.post("/api/agent/tag", files={"image": ("a.jpg", make_image_bytes(), "image/jpeg")})
 
 
-def test_tag_labels_one_clear_piece(api, monkeypatch):
-    fake_ask(monkeypatch, GarmentTags(person="none", photo="one", view="clear", **TAGS))
+@pytest.mark.parametrize("person", ["none", "hand"])   # a hand may hold up the hanger
+def test_tag_labels_one_clear_piece(api, monkeypatch, person):
+    fake_ask(monkeypatch, GarmentTags(person=person, photo="one", view="clear", **TAGS))
     assert send_photo(api).json() == TAGS
 
 
-@pytest.mark.parametrize("photo, view, why", [
-    ("several", "clear", "One per photo"), ("other", "clear", "Clothes, shoes"), ("one", "dark", "good light"),
-    ("one", "blurry", "Hold still"), ("one", "far", "closer"), ("one", "cut off", "whole piece"),
-    ("other", "blurry", "Clothes, shoes"),   # a sharper photo of a chair is still a chair
+@pytest.mark.parametrize("person, photo, view, why", [
+    ("none", "several", "clear", "One per photo"), ("none", "other", "clear", "Clothes, shoes"),
+    ("none", "one", "dark", "good light"), ("none", "one", "blurry", "Hold still"), ("none", "one", "far", "closer"),
+    ("none", "one", "cut off", "whole piece"),
+    ("worn", "one", "clear", "wearing it"), ("worn", "one", "dark", "wearing it"),
+    ("worn", "several", "clear", "wearing it"),   # one piece of it would be turned away next, still worn
+    ("none", "other", "blurry", "Clothes, shoes"),   # a sharper photo of a chair is still a chair
 ])
-def test_tag_refuses_a_photo_that_does_not_clearly_show_one_piece(api, monkeypatch, photo, view, why):
-    fake_ask(monkeypatch, GarmentTags(person="none", photo=photo, view=view, **TAGS))
+def test_tag_refuses_a_photo_that_does_not_clearly_show_one_piece_alone(api, monkeypatch, person, photo, view, why):
+    fake_ask(monkeypatch, GarmentTags(person=person, photo=photo, view=view, **TAGS))
     res = send_photo(api)
     assert res.status_code == 422 and why in res.json()["detail"]
-
-
-@pytest.mark.parametrize("person, category, kept", [
-    ("whole", "top", False), ("whole", "outerwear", False), ("whole", "onepiece", True), ("part", "top", True)])
-def test_a_whole_person_is_a_whole_outfit_unless_it_is_a_dress(api, monkeypatch, person, category, kept):
-    fake_ask(monkeypatch, GarmentTags(person=person, photo="one", view="clear", **{**TAGS, "category": category}))
-    res = send_photo(api)
-    assert res.status_code == (200 if kept else 422) and (kept or "One per photo" in res.json()["detail"])
 
 
 def test_a_photo_the_filter_blocks_is_refused_as_not_clothes(api, monkeypatch):
@@ -2112,25 +2117,26 @@ def test_safety_block_stops_at_once_with_a_clear_message(monkeypatch):
     assert err.value.status == 422 and len(used) == 1   # no other model is tried
 
 
-def test_the_best_model_gets_a_second_try_when_it_is_only_busy(monkeypatch):
-    busy, ask = api_error(503, "The model is overloaded"), lambda: asyncio.run(Run("t", 9, 10_000_000).ask(
+@pytest.mark.parametrize("failure", [api_error(503, "The model is overloaded"), SdkTimeout()])
+def test_the_best_model_gets_a_second_try_when_it_is_busy_or_silent(monkeypatch, failure):
+    ask = lambda: asyncio.run(Run("t", 9, 10_000_000).ask(
         "s", ["x"], OutfitSet, "", models=settings.agent_dress_models, careful=60))
-    used = fake_gemini(monkeypatch, busy, '{"outfits": []}')
+    used = fake_gemini(monkeypatch, failure, '{"outfits": []}')
     ask()
-    assert [(m, t.thinking_level.value) for m, t in used] == [("gemini-4-hydrogen", "MEDIUM"), ("gemini-4-hydrogen", "LOW")]
+    assert [(m, t.thinking_level.value) for m, t in used] == [("gemini-4-hydrogen", "MEDIUM")] * 2   # as careful again
     monkeypatch.setattr(settings, "agent_daily_usd", 99)
-    used = fake_gemini(monkeypatch, busy, busy, '{"outfits": []}')
+    used = fake_gemini(monkeypatch, failure, failure, '{"outfits": []}')
     ask()
-    assert [m for m, _ in used] == ["gemini-4-hydrogen", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]   # once is enough
-    harness._failed.clear()   # another day
-    used = fake_gemini(monkeypatch, SdkTimeout(), '{"outfits": []}')
-    ask()
-    assert [m for m, _ in used] == ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]   # too slow once: don't wait again
+    assert [m for m, _ in used] == ["gemini-4-hydrogen", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]   # twice is enough
     assert settings.agent_dress_models.count("gemini-4-hydrogen") == 1   # the setting itself is left alone
 
 
-def test_the_best_model_gets_a_minute_to_pick_and_the_others_still_get_their_turn(monkeypatch):
-    clock, asked = [1000.0], []
+@pytest.mark.parametrize("pick, seconds", [
+    (lambda: dress_graph.dress(ComposeRequest.model_validate({"brief": BRIEF, "garments": WARDROBE})), [60, 60, 30, 30]),
+    (lambda: plan.plan_week(PlanRequest.model_validate({"events": WEEK[:1], "garments": WARDROBE})), [60, 60, 60, 60])])
+def test_the_best_model_gets_two_tries_of_a_minute_and_the_others_still_get_their_turn(monkeypatch, pick, seconds):
+    clock, asked, answers = [1000.0], [], {
+        OutfitSet: ALL_LOOKS.model_dump_json(), PlanSet: '{"looks": [{"event_id": "w1", "item_ids": ["t", "b", "s"], "why": "", "missing": ""}]}'}
 
     async def call(self, model, contents, config, timeout_s):
         self._admit()
@@ -2138,7 +2144,7 @@ def test_the_best_model_gets_a_minute_to_pick_and_the_others_still_get_their_tur
         if model != settings.agent_dress_models[-1]:   # silent until its time is up
             clock[0] += timeout_s
             raise harness.ModelDown("TimeoutError")
-        return SimpleNamespace(text=ALL_LOOKS.model_dump_json(), candidates=None, prompt_feedback=None, usage_metadata=None)
+        return SimpleNamespace(text=answers[config.response_schema], candidates=None, prompt_feedback=None, usage_metadata=None)
 
     async def sleep(seconds):
         clock[0] += seconds
@@ -2146,9 +2152,9 @@ def test_the_best_model_gets_a_minute_to_pick_and_the_others_still_get_their_tur
     monkeypatch.setattr(harness.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(harness.asyncio, "sleep", sleep)
     monkeypatch.setattr(Run, "_call", call)
-    made = asyncio.run(dress_graph.dress(ComposeRequest.model_validate({"brief": BRIEF, "garments": WARDROBE})))
-    assert asked == [("gemini-4-hydrogen", 60), ("gemini-3.5-flash-lite", 30), ("gemini-3.1-flash-lite", 30)]
-    assert len(made.outfits) == 2 and not made.error   # a model picked them, not code
+    made = asyncio.run(pick())
+    assert asked == list(zip(["gemini-4-hydrogen", *settings.agent_dress_models], seconds))
+    assert not made.error   # a model picked them, not code
 
 
 def test_a_model_that_keeps_failing_is_not_waited_for_in_the_next_steps(monkeypatch):
@@ -2161,13 +2167,13 @@ def test_a_model_that_keeps_failing_is_not_waited_for_in_the_next_steps(monkeypa
         asyncio.run(Run("t", 9, 10_000_000).ask("s", ["x"], OutfitSet, "", models=settings.agent_dress_models))
         return [m for m, _ in used]
 
-    assert asked(SdkTimeout(), answer) == [best, small]
+    silent = SdkTimeout()
+    assert asked(silent, answer) == [best, best]
     assert asked(answer) == [best]                          # one bad moment is no reason to give up the best
-    assert asked(SdkTimeout(), answer) == [best, small]     # it answered in between, so this is the first again
-    assert asked(SdkTimeout(), answer) == [best, small]
+    assert asked(silent, silent, answer) == [best, best, small]
     assert asked(answer) == [small]                         # twice in a row: nobody waits for it now
     clock[0] += harness.REST_S
-    assert asked(SdkTimeout(), answer) == [best, small]     # one look whether it is back
+    assert asked(silent, silent, answer) == [best, best, small]   # a look whether it is back
     assert asked(answer) == [small]                         # it isn't
     clock[0] += harness.REST_S
     assert asked(answer) == [best] and asked(answer) == [best]
@@ -2410,6 +2416,108 @@ def test_outfits_and_plans_are_told_what_the_user_wears(api, monkeypatch):
     assert all("WEARS: womenswear" in p[1][0] for p in prompts)
     bad = api.post("/api/agent/plan", json={"events": WEEK[:1], "garments": CLOSET, "wear": "aliens"})
     assert bad.status_code == 422
+
+
+# --- What they told about themselves
+
+ABOUT = {"about": "Work: Office. People there wear: Suits.\nWeather where they live: Hot all year.", "never": ["wool"]}
+KNOWN = [garment("t", "top", "shirt", "white"), garment("w", "top", "sweater") | {"fabric": "merino wool"},
+         garment("b", "bottom", "trousers", "grey"), garment("s", "shoes", "loafers")]
+LOOK = ["t", "b", "s"]
+
+
+def clothes_in(prompt):
+    return prompt.split("warmth)\n")[1]
+
+
+def test_answers_reach_every_step_that_sees_their_clothes(api, monkeypatch):
+    prompts = fake_ask(monkeypatch, outfits(outfit(*LOOK)), planned(("w1", LOOK)), ToBuyList(pieces=[]))
+    dress(api, KNOWN, **ABOUT)
+    api.post("/api/agent/plan", json={"events": WEEK[:1], "garments": KNOWN, "vibe": "smart, no wool", **ABOUT})
+    api.post("/api/agent/suggest", json={"brief": BRIEF, "garments": KNOWN, "outfits": [outfit(*LOOK)], **ABOUT})
+    assert stages_called(prompts) == ["compose", "plan", "suggest"]
+    assert all("Hot all year" in p and "NEVER WEARS: wool" in p for _, [p] in prompts)
+    dressing = [clothes_in(p) for _, [p] in prompts[:2]]
+    assert all("shirt" in c and "sweater" not in c for c in dressing)   # code takes it out, whatever the model thinks
+
+
+def test_without_answers_every_prompt_is_what_it_was(api, monkeypatch):
+    prompts = fake_ask(monkeypatch, ALL_LOOKS, planned(("w1", ["t0", "b0"])), ToBuyList(pieces=[]))
+    dress(api)
+    api.post("/api/agent/plan", json={"events": WEEK[:1], "garments": CLOSET})
+    api.post("/api/agent/suggest", json={"brief": BRIEF, "garments": WARDROBE, "outfits": [outfit(*LOOK)]})
+    assert len(prompts) == 3 and not any("ABOUT" in p or "NEVER" in p for _, [p] in prompts)
+
+
+@pytest.mark.parametrize("brief, more, stays", [
+    ({}, {}, False),
+    ({"wants": ["wool sweater"]}, {"said": "my wool sweater"}, True),   # what they type now is newer
+    ({}, {"context": "wool is fine today"}, True),
+    ({}, {"must_wear": ["w"]}, True)])
+def test_what_they_never_wear_gives_way_to_what_they_ask_for_now(api, monkeypatch, brief, more, stays):
+    prompts = fake_ask(monkeypatch, *([Wishes(wants=["wool"], refuses=[])] if "context" in more else []), AgentError("Busy.", 503))
+    by_code = worn(dress(api, KNOWN, brief, **ABOUT | more))
+    [sent] = [p for stage, [p] in prompts if stage == "compose"]
+    assert ("sweater" in clothes_in(sent)) is stays is any("w" in look for look in by_code)
+    assert ("NEVER WEARS" in sent) is (not stays or "must_wear" in more)
+
+
+def test_clothes_they_never_wear_come_back_only_when_nothing_else_is_left_and_it_says_so(api, monkeypatch):
+    fake_ask(monkeypatch, outfits(outfit("t", "b")), planned(("w1", ["t", "b"])))
+    jeans = [garment("t", "top", "shirt"), garment("b", "bottom", "jeans"), garment("n", "top", "neon tee")]
+    never = {"never": ["jeans", "neon"]}
+    why = "You said no jeans, but nothing else you own completes an outfit."
+    assert dress(api, jeans, **never)["note"] == why
+    plan = api.post("/api/agent/plan", json={"events": WEEK[:1], "garments": jeans, **never}).json()
+    assert plan["note"] == why and plan["simple"] == [] and plan["looks"][0]["item_ids"] == ["t", "b"]
+
+
+def named(line, english, *kinds, about="piece"):
+    return {"line": line, "english": english, "about": about, "kinds": kinds}
+
+
+def test_what_they_never_wear_is_read_in_any_language(api, monkeypatch):
+    read = NeverList(things=[named(1, "Pink", about="look"), named(2, "trousers", "jeans", "chinos", "Jeans ")])
+    prompts = fake_ask(monkeypatch, read, AgentError("The AI is busy.", 503))
+    # No label of jeans says "trousers", so every kind has its own name.
+    assert api.post("/api/agent/never", json={"text": "màu hồng, quần dài"}).json() == {"names": ["pink", "trousers", "jeans", "chinos"]}
+    assert "1. màu hồng\n2. quần dài" in prompts[0][1][0]
+    res = api.post("/api/agent/never", json={"text": "áo hồng"})
+    assert res.status_code == 503 and res.json()["detail"] == "The AI is busy."
+    assert api.post("/api/agent/never", json={"text": ""}).status_code == 422
+    assert api.post("/api/agent/never", json={"text": " , "}).json() == {"names": []} and len(prompts) == 2
+
+
+@pytest.mark.parametrize("text, read, names", [
+    ("black leather", [named(1, "black", about="look"), named(1, "leather", about="look")], ["black leather"]),
+    ("gold jewellery", [named(1, "gold", about="look"), named(1, "jewellery", "ring")], ["gold jewellery", "gold ring"]),
+    ("hats, blue denim", [named(1, "hats", "cap"), named(2, "blue", about="look"), named(2, "denim", about="look")], ["hats", "blue denim", "cap"]),
+    ("prints, blue denim", [named(1, "prints", "stripes", about="look"), named(2, "blue", about="look"), named(2, "denim", about="look")], ["prints", "blue denim", "stripes"]),
+    ("beige or brown", [named(1, "beige", about="look"), named(1, "brown", about="look")], ["beige", "brown"]),
+    ("nâu và hồng", [named(1, "brown", about="look"), named(1, "pink", about="look")], ["brown", "pink"]),
+    ("hats ties", [named(1, "hats", "cap"), named(1, "ties")], ["hats", "ties", "cap"]),   # no comma, but two pieces
+    ("pink, hats", [named(1, "pink", about="look"), named(1, "hats")], ["pink", "hats"]),   # only the line numbers are wrong
+    ("pink, hats", [named(0, "pink", about="look"), named(1, "hats")], ["pink", "hats"])])
+def test_a_phrase_the_model_splits_never_takes_more_than_they_said(api, monkeypatch, text, read, names):
+    fake_ask(monkeypatch, NeverList(things=read))
+    assert api.post("/api/agent/never", json={"text": text}).json() == {"names": names}
+
+
+def test_what_they_never_wear_is_never_cut_off_by_a_long_list_of_kinds(api, monkeypatch):
+    said = [f"thing {i}" for i in range(10)]
+    fake_ask(monkeypatch, NeverList(things=[named(i, name, *(f"kind {i}-{k}" for k in range(12))) for i, name in enumerate(said, 1)]))
+    names = api.post("/api/agent/never", json={"text": ",".join(said)}).json()["names"]
+    assert names[:10] == said and len(names) == 60
+    # Every request that follows takes them all, with the ready-made answers on top.
+    ComposeRequest.model_validate({"brief": BRIEF, "garments": WARDROBE, "never": names + ["leather"] * 7})
+
+
+def test_a_stand_in_has_their_age_and_build_but_their_own_photo_needs_none(api, monkeypatch):
+    fake_find(monkeypatch)
+    seen, photo = fake_draw(monkeypatch), ("a.jpg", make_image_bytes(), "image/jpeg")
+    for files, told in ([("garments", photo)], True), ([("garments", photo), ("person", photo)], False):
+        res = api.post("/api/agent/render", files=files, data={"names": "black tee", "build": "25–34 years old, 170 cm"})
+        assert res.status_code == 200 and ("25–34 years old, 170 cm" in seen["prompt"]) is told
 
 
 def test_plan_needs_a_complete_wardrobe_and_valid_times(api, monkeypatch):

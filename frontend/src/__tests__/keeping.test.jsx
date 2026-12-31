@@ -201,6 +201,7 @@ describe('the wardrobe', () => {
   })
 
   it('does not load every photo again after one small change', async () => {
+    await store.put('garments', { ...garment('tee', 'top', 'tee'), more: [garment('back', 'top', 'tee')] })
     render(<App />)
     await user.click(await screen.findByRole('button', { name: 'Wardrobe' }))
     const before = URL.createObjectURL.mock.calls.length

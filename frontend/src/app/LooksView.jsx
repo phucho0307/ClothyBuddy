@@ -9,11 +9,11 @@ import Sheet from './Sheet.jsx'
 
 const FILTERS = [['all', 'All'], ['made', 'Generated'], ['mine', 'Mine']]
 
-export default function LooksView({ looks, garments, person, reload, tell }) {
+export default function LooksView({ looks, garments, person, about, reload, tell }) {
   const [making, setMaking] = useState(false)
   const [filter, setFilter] = useState('all')
   const [openId, setOpenId] = useState(null)
-  const [work, draw] = useDrawing(person, garments)
+  const [work, draw] = useDrawing(person, garments, about)
   const both = looks.some(l => l.mine) && looks.some(l => !l.mine)
   const shown = looks.filter(l => !both || filter === 'all' || (filter === 'mine') === !!l.mine)
   const open = looks.find(l => l.id === openId)

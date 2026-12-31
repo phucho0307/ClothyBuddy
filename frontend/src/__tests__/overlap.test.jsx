@@ -229,7 +229,7 @@ describe('the wardrobe', () => {
   it('shares out what is sent of a very big one', async () => {
     routes.plan = () => reply({ looks: [] })
     const many = [...Array.from({ length: 250 }, (_, i) => garment(`t${i}`, 'top', 'tee')), garment('b', 'bottom', 'jeans')]
-    await planWeek([LEG_DAY], many, [], '', 'both')
+    await planWeek([LEG_DAY], many, [], '', { wear: 'both' })
     const { garments } = sent('/plan')[0]
     expect(garments).toHaveLength(200)
     expect(garments.some(g => g.id === 'b')).toBe(true)

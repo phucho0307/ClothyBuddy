@@ -10,7 +10,7 @@ here, never from a photo or from the text of a request.
 import base64
 
 from agent import photos, stages
-from agent.dress_graph import _label, _named, _names, _split
+from agent.dress_graph import _label, _named, _names, _split, refusing
 from agent.harness import AgentError, Run
 from agent.schemas import Garment, SuggestRequest, ToBuy, ToBuyList
 
@@ -40,7 +40,8 @@ def _prompt(req: SuggestRequest) -> str:
     outfits = "\n".join(f"{n}: {', '.join(name[i] for i in o.item_ids if i in name)}" for n, o in enumerate(req.outfits, 1))
     noted = "; ".join(dict.fromkeys([o.missing[:80] for o in req.outfits if o.missing] + [req.note] * bool(req.note)))
     rules = "\n".join(f"- {r.kind}: {r.text}" for r in req.brief.rules)
-    return (f"SAID: {req.said or 'nothing more'}\nNEEDS: {req.context or 'none'}\nWEARS: {stages.WEARS[req.wear]}\n\n"
+    return (f"SAID: {req.said or 'nothing more'}\nNEEDS: {req.context or 'none'}\nWEARS: {stages.WEARS[req.wear]}\n"
+            f"{stages.about(req, [p for p in req.never if p in req.brief.refuses])}\n"
             f"BRIEF: {req.brief.style}\n{req.brief.summary}\nColours: {', '.join(c.name for c in req.brief.palette)}\n{rules}\n\n"
             f"OUTFITS\n{outfits}\nNOTED: {noted or 'nothing'}\n\n"
             f"GARMENTS THEY OWN {stages.GARMENTS}\n" + "\n".join(map(stages.garment_line, req.garments)))
@@ -71,7 +72,7 @@ async def suggest(req: SuggestRequest):
     short = stages.short_ids([g.id for g in req.garments])
     own = {s: i for i, s in short.items()}
     req = req.model_copy(update={
-        "garments": [g.model_copy(update={"id": short[g.id]}) for g in req.garments],
+        "brief": refusing(req), "garments": [g.model_copy(update={"id": short[g.id]}) for g in req.garments],
         "outfits": [o.model_copy(update={"item_ids": [short[i] for i in dict.fromkeys(o.item_ids) if i in short]}) for o in req.outfits]})
     run = Run("suggest", 8, 20_000)
     pieces = _worth((await run.ask("suggest", [_prompt(req)], ToBuyList, SUGGEST_SYSTEM)).pieces, req)

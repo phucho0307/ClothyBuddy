@@ -31,6 +31,7 @@ beforeEach(async () => {
   await store.eraseAll()
   await store.put('kv', { id: 'agreed' })
   await store.put('kv', { id: 'wear', value: 'both' })
+  await store.put('kv', { id: 'about', done: true })
   history.replaceState(null, '', '#')   // the address holds the tab
   // jsdom has no modal dialogs.
   HTMLDialogElement.prototype.showModal = function () { this.open = true }

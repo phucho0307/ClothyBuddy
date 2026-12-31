@@ -37,7 +37,7 @@ npm test
 `backend/agent/`:
 
 - `style_graph.py`: LangGraph that researches a style. Junk guard, gate (style / vague / nonsense / unsafe), one question via `interrupt`, then search, store, retrieve, check, one follow-up search, and once the same for a wider style. "Surprise me" skips all that.
-- `dress_graph.py`: LangGraph that builds outfits. Read the words added under the brief, filter the wardrobe (code takes out what the person refuses), compose, check (code adds the closest trousers or shoes a model left out; a model also checks the person's needs, which outrank the brief), one repair, score. `must_wear` is in every outfit; `note` says why they aren't quite what was asked. No checkpointer.
+- `dress_graph.py`: LangGraph that builds outfits. Read the words added under the brief, filter the wardrobe (code takes out what the person refuses or never wears), compose, check (code adds the closest trousers or shoes a model left out; a model also checks the person's needs, which outrank the brief), one repair, score. `must_wear` is in every outfit; `note` says why they aren't quite what was asked. No checkpointer.
 - `plan.py`: a week of events (work 9–5, leg day...) and the wardrobe in, one outfit per event out, in one call. Code checks that tops and bottoms aren't worn two days running, and dresses what the model left out.
 - `suggest.py`: up to 3 pieces worth buying, once the outfits are on screen. One call, checked by code, then each drawn from words. When it fails, nothing is said.
 - `stages.py`: the prompts, the code that checks what models return, and drawing. `photos.py` first cuts each garment out of its photo, because a drawing copies any face it is shown.
@@ -51,17 +51,20 @@ npm test
 `frontend/src/app/`:
 
 - `StyleView`, `WardrobeView`, `PlanView`, `LooksView`: the four tabs. `Outfit`, `ToBuy`, `MustWear`, `Clothes`, `Sheet`, `Controls`: their parts. `client.js`: API calls.
-- `store.js`: IndexedDB and backup. In `kv`, the week plan is under `plan` and the last six results under `run:<time>`. The address holds the tab and the open result (`#wardrobe`, `#style/run:<time>`).
+- `about.js`: the questions about the person, asked once on first launch by `Questions` and changed under Wardrobe, and what the server is told of the answers. To add or drop a question, change only its list.
+- `store.js`: IndexedDB and backup. In `kv`, those answers are under `about`, the week plan under `plan` and the last six results under `run:<time>`. The address holds the tab and the open result (`#wardrobe`, `#style/run:<time>`).
+- `images.js`: resizing, and `sidesOf`. A piece can have up to 4 photos, front, back and so on. The first is the piece itself and the others are in its `more`, each a whole piece with its own labels, so any can be put first or taken out again. Outfits are drawn from the first; the AI reads the details of all.
 - `looks.js`: a look's picture and reason count only for the clothes it was `made` with, so both hide after a swap.
 - `app.css`: hover styles go in its `(hover: hover)` block; on a phone they stick after a tap.
 
 ## Rules
 
-- **Wardrobe, photos and saved looks stay on the device.** The server never stores them; `agent.db` holds only public style research, briefs and counts.
-- **The stage that reads the web never sees a wardrobe or photo**, and the stages that do have no web access.
+- **Wardrobe, photos, saved looks and answers about the person stay on the device.** The server never stores them; `agent.db` holds only public style research, briefs and counts.
+- **The stage that reads the web never sees a wardrobe, a photo or those answers**, and the stages that do have no web access.
 - **Always return outfits, with the reason when they aren't quite what was asked.** When no model answers, code combines them (`plain`); those never replace ones a model chose. Refuse only unsafe text, keyboard mash, text still not about clothes after one question, or a wardrobe that can't make one outfit.
-- **A photo joins the wardrobe only if it clearly shows one wearable piece.** `/tag` answers any other with a 422 and the reason, and the page takes it out. Clothes already labelled stay.
+- **A photo joins the wardrobe only if it clearly shows one wearable piece and nobody wearing it.** `/tag` answers any other with a 422 and the reason, and the page takes it out. Clothes already labelled stay.
 - Every model or search call goes through `Run`, which enforces call and spend caps in code. Logs never contain content.
+- What someone types for an outfit comes before their answers, and those before the style's rules.
 - A style rule is shown only if 2+ separate sites back it; briefs are cached only when verified.
 - `truststore` must be injected before other imports in `main.py`; some machines intercept TLS.
 - UI: few words, corners of 3–4 px, red on black. Pressing a thing shows that thing first. Waiting text is plain and a little funny, never how the agent works.

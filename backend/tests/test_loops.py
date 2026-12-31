@@ -198,12 +198,13 @@ def possible(garments, must):
 @many
 @given(garments=wardrobes, needs=st.sampled_from(["", "show my arms"]), said=st.sampled_from(["", "goth, no jeans"]),
        refuses=st.sampled_from([[], ["red"]]), wants=st.sampled_from([[], ["black"], ["shoes"]]), data=st.data(),
-       pressed=st.lists(ids, max_size=5),
+       pressed=st.lists(ids, max_size=5), never=st.sampled_from([[], ["red"]]),
        added=st.sampled_from([BUSY, Wishes(wants=[], refuses=[]), Wishes(wants=[], refuses=["red"]), Wishes(wants=["red"], refuses=[])]))
-def test_there_are_always_outfits_that_follow_the_person_or_say_why_not(garments, needs, said, refuses, wants, pressed, added, data):
+def test_there_are_always_outfits_that_follow_the_person_or_say_why_not(garments, needs, said, refuses, wants, pressed, never, added, data):
     with pytest.MonkeyPatch.context() as mp:
         req = ComposeRequest.model_validate({"brief": BRIEF | {"refuses": refuses, "wants": wants}, "garments": garments,
-                                             "context": needs, "said": said, "must_wear": pressed})
+                                             "context": needs, "said": said, "must_wear": pressed, "never": never})
+        refuses = refuses or never
         if needs and added is not BUSY:   # what they wrote under the brief is newer than the brief
             refuses, wants = [] if added.wants else added.refuses or refuses, wants + added.wants
         must = []
@@ -259,11 +260,15 @@ plans = st.lists(st.tuples(st.sampled_from(["e0", "e1", "e2", "nope"]), st.lists
 
 
 @many
-@given(garments=wardrobes, data=st.data())
-def test_plan_dresses_every_event_and_never_loses_a_good_look(garments, data):
+@given(garments=wardrobes, never=st.sampled_from([[], ["red"]]), data=st.data())
+def test_plan_dresses_every_event_and_never_loses_a_good_look(garments, never, data):
     with pytest.MonkeyPatch.context() as mp:
-        req = PlanRequest.model_validate({"events": EVENTS, "garments": garments})
-        kinds = {g.id: g.category for g in req.garments}
+        req = PlanRequest.model_validate({"events": EVENTS, "garments": garments, "never": never})
+        red = {g["id"] for g in garments if never and g["colour"] == "red"}
+        rest = [g for g in garments if g["id"] not in red]
+        needed = not possible(rest, [])   # none without what they never wear, so the kinds that are missing come back
+        back = {"top", "bottom", "onepiece"} - {g["category"] for g in rest} if needed else set()
+        kinds = {g["id"]: g["category"] for g in garments if g["id"] not in red or g["category"] in back}
         dressed, down = set(), []
 
         def script(stage):
@@ -285,7 +290,8 @@ def test_plan_dresses_every_event_and_never_loses_a_good_look(garments, data):
         assert sorted(k.event_id for k in res.looks) == ["e0", "e1", "e2"]
         assert {*res.simple} == {"e0", "e1", "e2"} - dressed   # code dresses only what no model did
         assert all(not stages.look_problems(k.item_ids, kinds, "") for k in res.looks)
-        assert bool(res.note) == bool(res.simple) and bool(res.error) == ("without AI" in res.note)
+        assert all(bool(red & {*k.item_ids}) == needed for k in res.looks) and needed == ("You said no red" in res.note)
+        assert bool(res.note) == bool(res.simple or needed) and bool(res.error) == ("without AI" in res.note)
         assert not down[0] or res.error == BUSY.message
 
 

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as store from './store.js'
 import { WEARS } from './store.js'
+import { QUESTIONS } from './about.js'
+import { readNever } from './client.js'
 import Banner from './Banner.jsx'
+import Questions from './Questions.jsx'
 import StyleView from './StyleView.jsx'
 import WardrobeView from './WardrobeView.jsx'
 import LooksView from './LooksView.jsx'
@@ -22,14 +25,16 @@ const READ = {
   garments: () => newestFirst('garments'), looks: () => newestFirst('looks'),
   person: () => store.get('kv', 'person'), plan: () => store.get('kv', 'plan'),
   agreed: async () => !!await store.get('kv', 'agreed'), wear: async () => (await store.get('kv', 'wear'))?.value,
+  about: async () => ({ ...await store.get('kv', 'about'), read: await store.get('kv', 'neverRead') }),
 }
 
 // What was read again is new to React even when nothing changed. Keeping the old picture objects
 // stops one small save from loading every photo on screen again.
 const samePicture = (a, b) => a && b && a.at === b.at && a.buf.byteLength === b.buf.byteLength
 const settle = (old, now) => !Array.isArray(now) ? now : now.map(row => {
-  const image = old?.find(o => o.id === row.id)?.image
-  return samePicture(image, row.image) ? { ...row, image } : row
+  const was = old?.find(o => o.id === row.id)
+  const kept = samePicture(was?.image, row.image) ? { ...row, image: was.image } : row
+  return row.more ? { ...kept, more: settle(was?.more, row.more) } : kept
 })
 
 // The address holds the tab and the open result, so Back, reload and links work as on any site.
@@ -86,13 +91,26 @@ export default function App() {
   const open = (id, replace) =>
     here.current === 'style' ? visit('style', { id }, replace) : setPlace(p => ({ ...p, opened: { id } }))
 
-  const tell = useCallback((text, undo) => setNotice({ text, undo }), [])
+  const tell = useCallback((text, undo) => setNotice(text ? { text, undo } : null), [])
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => setNotice(null), NOTICE_MS)
     return () => clearTimeout(timer)
   }, [notice])
 
+  // What they typed that they never wear can be in any language, so a model reads it, once. Until it has, the words
+  // are used as they are.
+  const typed = data?.about.done ? data.about.neverToo : '', known = data?.about.read?.text
+  useEffect(() => {
+    if (!typed || typed === known) return
+    readNever(typed).then(names => store.put('kv', { id: 'neverRead', text: typed, names })).then(() => reload('about')).catch(() => {})
+  }, [typed, known, reload])
+
+  const finish = async (answers) => {
+    await store.saveAbout({ ...answers, done: true, at: undefined })
+    window.scrollTo(0, 0)
+    reload('about')
+  }
   const agree = async (wear) => {
     await store.put('kv', { id: 'wear', value: wear })
     await store.put('kv', { id: 'agreed', at: Date.now() })
@@ -105,6 +123,14 @@ export default function App() {
 
   // First launch, or an older install that never said what it wears.
   if (!data.agreed || !data.wear) return <Welcome agreed={data.agreed} onDone={agree} />
+
+  // Then once about them, for older installs too.
+  if (!data.about.done) return (
+    <main className="welcome">
+      <Questions first of={QUESTIONS} about={data.about} wear={data.wear} onChange={store.saveAbout} onEnd={finish} />
+      <p className="promise">Saved on this device, sent only to make your outfits</p>
+    </main>
+  )
 
   const shared = { ...data, reload, tell, goToWardrobe: () => go('wardrobe') }
   // Every view stays mounted so research and labelling survive a tab switch.

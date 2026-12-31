@@ -32,7 +32,8 @@ export function Grow({ value, onChange, placeholder, ...rest }) {
 }
 
 // What someone reads through a long wait: one line after another, then the last for as long as it takes.
-export const MATCHING = ['Matching your clothes, wait…', 'Trying things on for you', 'Asking the mirror', 'Almost ready, promise']
+export const MATCHING = ['Matching your clothes, wait…', 'Trying things on for you', 'Asking the mirror', 'Almost ready, promise',
+  'The mirror wants another look', 'Good taste takes a minute']
 const LINE_MS = 8000
 
 export function Lines({ of }) {

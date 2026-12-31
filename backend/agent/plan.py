@@ -95,6 +95,9 @@ async def plan_week(req: PlanRequest) -> Planned:
 
 
 async def _plan(req: PlanRequest) -> Planned:
+    refused = [g for g in req.garments if dress_graph._named(g, dress_graph._names(req.never), fit=True)]
+    req = req.model_copy(update={"garments": dress_graph._without(req.garments, {g.id for g in refused}, set())})
+    forced = [g for g in refused if g in req.garments]
     kinds = {g.id: g.category for g in req.garments}
     cats = set(kinds.values())
     if "onepiece" not in cats and not {"top", "bottom"} <= cats:
@@ -108,12 +111,12 @@ async def _plan(req: PlanRequest) -> Planned:
     dressed = "\n".join(f"{_line(by_id[k.event_id])} -> {', '.join(k.item_ids)}"
                         for k in req.keep if k.event_id in by_id)
     wardrobe = "\n".join(map(stages.garment_line, req.garments))
-    prompt = (f"WEARS: {stages.WEARS[req.wear]}\nVIBE: {req.vibe or 'not specified'}\n\n"
+    prompt = (f"WEARS: {stages.WEARS[req.wear]}\nVIBE: {req.vibe or 'not specified'}\n{stages.about(req, req.never)}\n"
               f"ALREADY DRESSED (event|day|time|what -> garment ids)\n{dressed or 'none'}\n\n"
               f"TO DRESS (event|day|time|what)\n" + "\n".join(_line(e) for e in todo) + "\n\n"
               f"GARMENTS {stages.GARMENTS}\n{wardrobe}")
 
-    run, looks, error = Run("plan", 8, 80_000, seconds=125), [], ""
+    run, looks, error = Run("plan", 8, 80_000, seconds=3 * TIMEOUT_S + 10), [], ""   # so the last model gets its turn
     try:
         first = await run.ask("plan", [prompt], PlanSet, PLAN_SYSTEM, TIMEOUT_S, settings.agent_dress_models)
         looks = first.looks
@@ -138,6 +141,6 @@ async def _plan(req: PlanRequest) -> Planned:
             done.add(look.event_id)
             good.append(look)
     left = [e for e in todo if e.id not in done]
-    note = "The AI skipped some events, so those are simple picks." if left else ""
-    return Planned(looks=good + _simple(left, good, req, kinds), simple=[e.id for e in left],
-                   note=f"{error} {stages.WITHOUT_AI}" if error else note, error=error)
+    notes = [f"{error} {stages.WITHOUT_AI}" if error else "The AI skipped some events, so those are simple picks."] * bool(left)
+    notes += [dress_graph.nothing_else(req.never, forced)] * bool(forced)
+    return Planned(looks=good + _simple(left, good, req, kinds), simple=[e.id for e in left], note=" ".join(notes), error=error)

@@ -22,6 +22,11 @@ export async function shrink(source, maxSide) {
 export const toStored = async (blob) => ({ buf: await blob.arrayBuffer(), mime: blob.type, at: Date.now() })
 export const toBlob = ({ buf, mime }) => new Blob([buf], { type: mime })
 
+// Every photo of a piece, the main one first: outfits are drawn from that. The others are kept in its `more`, each with
+// an id and a label of its own, so that any can become a piece by itself.
+export const MAX_SIDES = 4
+export const sidesOf = (g) => [g, ...(g.more || [])]
+
 export function download(blob, name) {
   const url = URL.createObjectURL(blob)
   Object.assign(document.createElement('a'), { href: url, download: name }).click()

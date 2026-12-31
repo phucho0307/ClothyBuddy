@@ -1,4 +1,4 @@
-import { toBlob } from './images.js'
+import { sidesOf, toBlob } from './images.js'
 
 const BASE = (import.meta.env.VITE_API_BASE_URL || '') + '/api/agent'
 
@@ -33,6 +33,11 @@ export async function tagGarment(blob) {
   const form = new FormData()
   form.append('image', blob, 'garment.jpg')
   return (await send('/tag', { method: 'POST', body: form })).json().catch(dropped)
+}
+
+// What someone typed that they never wear, as names in English like the labels.
+export async function readNever(text) {
+  return (await (await send('/never', json({ text }))).json().catch(dropped)).names
 }
 
 // Reads newline-delimited JSON, one event at a time.
@@ -84,9 +89,15 @@ const share = (garments, must) => {
     .sort(([a], [b]) => a - b).slice(0, MOST).map(([, g]) => g)
 }
 
+// What all photos of a piece show, each thing once: a print on the back counts too.
+const details = (g) => !g.more?.length ? g.detail
+  : [...new Set(sidesOf(g).flatMap(s => (s.detail || '').split(',')).map(d => d.trim()))].filter(Boolean).join(', ')
+
 // What the server sees of a wardrobe: words only, never photos.
-const words = (garments, must = []) => share(garments, must).map(({ id, category, type, colour, fabric, detail, fit, warmth }) =>
-  ({ id, category, type, colour, fabric, detail, fit: fit || 'none', warmth }))
+const words = (garments, must = []) => share(garments, must).map(g => {
+  const { id, category, type, colour, fabric, fit, warmth } = g
+  return { id, category, type, colour, fabric, detail: details(g), fit: fit || 'none', warmth }
+})
 
 // `said` is the request as typed: the brief alone would lose wishes like "no jeans". Returns { outfits, note, error }:
 // why they are not quite what was asked, and why no AI could choose them.
@@ -107,10 +118,10 @@ export async function suggestPieces({ garments, outfits, ...ask }, onPieces, onP
   }
 }
 
-// One outfit per event; `keep` holds looks to plan around instead of replacing. Returns { looks, simple, note,
-// error }: `simple` are the events no AI dressed, `note` says why, `error` why it dressed none.
-export async function planWeek(events, garments, keep, vibe, wear, signal) {
-  const res = await send('/plan', json({ events, garments: words(garments), keep, vibe, wear }, signal))
+// One outfit per event; `keep` holds looks to plan around instead of replacing, `me` what they told about themselves.
+// Returns { looks, simple, note, error }: `simple` are the events no AI dressed, `note` says why, `error` why it dressed none.
+export async function planWeek(events, garments, keep, vibe, me, signal) {
+  const res = await send('/plan', json({ ...me, events, garments: words(garments), keep, vibe }, signal))
   return res.json().catch(dropped)
 }
 
@@ -120,12 +131,13 @@ const label = (g) => [/fitted|loose/.test(g.fit) && g.fit, g.colour, g.fabric, g
   .concat(g.detail ? `, ${g.detail}` : '').replaceAll(';', ',')
 
 // Main pieces first: past the model's photo limit, the extras share one combined photo.
-export async function drawLook(person, garments, itemIds, style) {
+export async function drawLook(person, garments, itemIds, style, build) {
   const pieces = itemIds.map(id => garments.find(g => g.id === id)).filter(Boolean)
     .sort((a, b) => ORDER.indexOf(a.category) - ORDER.indexOf(b.category))
   if (!pieces.length) throw new Error('Add a piece first.')   // its clothes were deleted, or it is only a photo
   const form = new FormData()
-  if (person) form.append('person', toBlob(person.image), 'me.jpg')   // without one, a model wears it
+  if (person) form.append('person', toBlob(person.image), 'me.jpg')
+  else if (build) form.append('build', build)   // without a photo a model wears it, of their age and size
   form.append('style', style)
   form.append('names', pieces.map(label).join('; ').slice(0, 1200))
   pieces.forEach(g => form.append('garments', toBlob(g.image), 'garment.jpg'))

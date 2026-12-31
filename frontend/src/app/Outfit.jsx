@@ -2,7 +2,7 @@ import { useState } from 'react'
 import Photo from './Photo.jsx'
 import Lightbox from './Lightbox.jsx'
 import Sheet from './Sheet.jsx'
-import { Grid, Hidden, nameOf, sorted, useKinds } from './Clothes.jsx'
+import { Grid, Hidden, nameOf, Sides, sorted, useKinds } from './Clothes.jsx'
 import { Lines } from './Controls.jsx'
 import { MAX_PIECES, asMade, pictureOf, piecesOf } from './looks.js'
 
@@ -99,7 +99,7 @@ export function Piece({ piece, worn, garments, adding, onPick, onClose, children
   )
   return (
     <Sheet title={name} onClose={onClose}>
-      <Photo image={piece.image} alt={name} className="closeup" />
+      <Sides piece={piece} alt={name} className="closeup" />
       <div className="actions foot">
         <button disabled={!others.length} onClick={() => setPicking(true)}>{others.length ? 'Swap' : 'Nothing to swap with'}</button>
         {children}

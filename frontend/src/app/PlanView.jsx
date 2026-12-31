@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import * as store from './store.js'
+import { told } from './about.js'
 import { planWeek } from './client.js'
 import { asMade, pictureOf, useDrawing } from './looks.js'
 import { Grow, Lines, MATCHING, Working } from './Controls.jsx'
@@ -54,7 +55,7 @@ function lanes(events) {
   return [lane, Math.max(1, ends.length)]
 }
 
-export default function PlanView({ plan: stored, garments, looks: saved, person, wear, reload, tell, goToWardrobe }) {
+export default function PlanView({ plan: stored, garments, looks: saved, person, wear, about, reload, tell, goToWardrobe }) {
   const [plan, setPlan] = useState(stored || EMPTY)
   const [vibe, setVibe] = useState(plan.vibe)
   const [busy, setBusy] = useState('')   // '' or the id being dressed ('week' for all)
@@ -63,7 +64,7 @@ export default function PlanView({ plan: stored, garments, looks: saved, person,
   const [today, setToday] = useState(weekday)
   const [day, setDay] = useState(today)   // the one day a phone shows
   const stop = useRef(null)
-  const [work, draw] = useDrawing(person, garments)
+  const [work, draw] = useDrawing(person, garments, about)
 
   useEffect(() => () => stop.current?.abort(), [])   // after Erase all, nothing more is stored
 
@@ -114,7 +115,8 @@ export default function PlanView({ plan: stored, garments, looks: saved, person,
       const keep = only ? events.filter(e => e.id !== only.id && looks[e.id]).map(e => ({
         event_id: e.id, item_ids: looks[e.id].item_ids, why: looks[e.id].why || '', missing: looks[e.id].missing || '',
       })) : []
-      const { looks: made, simple = [], note, error } = await planWeek(week, available, keep, vibe.trim(), wear, stop.current.signal)
+      const { looks: made, simple = [], note, error } =
+        await planWeek(week, available, keep, vibe.trim(), { wear, ...told(about) }, stop.current.signal)
       // Simple picks are for events with nothing on, or with older simple picks. The rest keep what they have.
       const wanted = (l, on) => !simple.includes(l.event_id) || !on[l.event_id] || reasonFor(on[l.event_id])
       if (error && !made.some(l => wanted(l, looks))) throw new Error(error)

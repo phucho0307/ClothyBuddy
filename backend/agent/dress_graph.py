@@ -23,6 +23,7 @@ model could choose them, a note says why.
 
 import asyncio
 import random
+import re
 from collections import Counter, defaultdict
 from itertools import product
 from typing import TypedDict
@@ -32,11 +33,11 @@ from langgraph.types import Command
 
 from agent import stages
 from agent.harness import CANT_HELP, AgentError, Run
-from agent.schemas import ComposeRequest, Dressed, Garment, NeedsCheck, Outfit, OutfitSet, Rule
+from agent.schemas import ComposeRequest, Dressed, Garment, NeedsCheck, Outfit, OutfitSet, Rule, StyleBrief
 from config import settings
 
 MAX_PER_CATEGORY = 20  # the model sees at most this many pieces of each kind
-BEST_S = 60            # the best model thinks it through first, and on a slow day that takes most of a minute
+BEST_S = 60            # the best model thinks it through first; so far it took up to 22 s, or never answered
 COMPOSE_S = 30         # the small models answer in seconds or not at all
 TIMEOUT_S = 20         # repair changes little, so it thinks less; someone is waiting
 READ_S = 15            # reading the added words must leave time to pick the clothes
@@ -47,6 +48,8 @@ STUCK = "The AI got stuck on this one, so these are simple picks."
 FILLER = {"colour", "print", "pattern", "silhouette", "fabric", "material", "fit", "tone", "shade"}
 # How people say each fit.
 FITS = {"fitted": "fitted tight slim skinny", "loose": "loose baggy oversized relaxed"}
+# What some words say about a piece without saying it.
+IMPLIED = {"pump": "heel", "stiletto": "heel", "wedg": "heel", "strapless": "bareshoulder", "halter": "bareshoulder"}
 # Size words match nothing alone: a long sleeve tee is not a long velvet coat.
 SIZES = {"long", "short", "wide", "high", "low", "big", "small", "thick", "thin"}
 
@@ -94,7 +97,10 @@ def _match(worn: list[Garment], want: list[set[str]]) -> list[float]:
 def _label(g: Garment, fit: bool = False) -> set[str]:
     """Every word of a label. `fit` is for what the person said: a style that avoids tight clothes must not
     take them from someone who wants to show muscles."""
-    return stages.words(f"{g.type} {g.colour} {g.fabric} {g.detail} {g.category} {FITS.get(g.fit, '') if fit else ''}")
+    kind = re.findall(r"[a-z]+", g.type.lower())
+    joined = " ".join(a + b for a, b in zip(kind, kind[1:]))   # a mini skirt is a miniskirt too
+    said = stages.words(f"{g.type} {g.colour} {g.fabric} {g.detail} {g.category} {FITS.get(g.fit, '') if fit else ''} {joined}")
+    return said | {IMPLIED[w] for w in said & IMPLIED.keys()}
 
 
 def _named(g: Garment, names: list[set[str]], fit: bool = False) -> bool:
@@ -120,6 +126,18 @@ def _refused(req: ComposeRequest) -> set[str]:
         if g.id not in req.must_wear and any(r <= label and not any(r < w for w in closer) for r in refuses):
             out.add(g.id)
     return out
+
+
+def refusing(req: ComposeRequest) -> StyleBrief:
+    """The brief, which also rules out what they never wear, unless they ask for it now."""
+    never = _still(req.never, req.brief.wants)
+    return req.brief.model_copy(update={"refuses": [*dict.fromkeys(never + req.brief.refuses)]})
+
+
+def nothing_else(refuses: list[str], worn: list[Garment], rest: str = "completes an outfit") -> str:
+    """Why they get clothes they rule out."""
+    said = " or ".join(p for p in refuses if any(_named(g, _names([p]), fit=True) for g in worn))
+    return f"You said no {said}, but nothing else you own {rest}."
 
 
 def _avoided(req: ComposeRequest) -> set[str]:
@@ -214,17 +232,16 @@ class State(TypedDict, total=False):
 
 async def read(state: State) -> State:
     """What they typed under the brief since the gate read their first text ("no jeans", "neon is fine")
-    counts like that text, and outranks it."""
+    counts like that text, and outranks it. What they never wear is ruled out too, as the oldest wish of all."""
     req = state["req"]
-    if not req.context or req.context == req.brief.needs:
-        return {}
-    try:
-        new = await asyncio.wait_for(stages.wishes(state["run"], req.context), READ_S)
-    except (AgentError, TimeoutError):
-        state["run"].skipped("wishes")
-        return {}   # the model that picks the clothes reads the text too
-    brief = req.brief.model_copy(update={"wants": _still(req.brief.wants, new.refuses) + new.wants,
-                                         "refuses": _still(req.brief.refuses, new.wants) + new.refuses})
+    brief = refusing(req)
+    if req.context and req.context != brief.needs:
+        try:
+            new = await asyncio.wait_for(stages.wishes(state["run"], req.context), READ_S)
+            brief = brief.model_copy(update={"wants": _still(brief.wants, new.refuses) + new.wants,
+                                             "refuses": _still(brief.refuses, new.wants) + new.refuses})
+        except (AgentError, TimeoutError):
+            state["run"].skipped("wishes")   # the model that picks the clothes reads the text too
     return {"req": req.model_copy(update={"brief": brief})}
 
 
@@ -250,9 +267,8 @@ async def fit(state: State) -> State:
 
     forced = [g for g in trimmed if g.id in refused]
     if forced:
-        said = " or ".join(p for p in req.brief.refuses if any(_named(g, _names([p]), fit=True) for g in forced))
         rest = "completes an outfit" if _lacks([g for g in owned if g.id not in refused]) else "goes with what you must wear"
-        notes.append(f"You said no {said}, but nothing else you own {rest}.")
+        notes.append(nothing_else(req.brief.refuses, forced, rest))
 
     def listed(title: str, garments: list[Garment]) -> str:
         return f"{title}: {', '.join(f'{g.type} ({g.id})' for g in garments)}\n" if garments else ""
@@ -260,6 +276,7 @@ async def fit(state: State) -> State:
     rules = "\n".join(f"- {r.kind}: {r.text}" for r in req.brief.rules)
     wardrobe = "\n".join(map(stages.garment_line, trimmed))
     prompt = (f"SAID: {req.said or 'nothing more'}\nNEEDS: {req.context or 'none'}\nWEARS: {stages.WEARS[req.wear]}\n"
+              + stages.about(req, [p for p in req.never if p in req.brief.refuses])
               + listed("MUST WEAR IN EVERY OUTFIT, ABOVE ALL ELSE", [g for g in trimmed if g.id in must])
               + listed("RULED OUT, BUT NO OUTFIT IS POSSIBLE WITHOUT ONE, SO USE IT", forced) + "\n"
               f"BRIEF: {req.brief.style}\n{req.brief.summary}\n{rules}\n\n"
@@ -529,7 +546,7 @@ async def dress(req: ComposeRequest) -> Dressed:
     req = req.model_copy(update={"garments": [g.model_copy(update={"id": short[g.id]}) for g in req.garments],
                                  "must_wear": [short[i] for i in req.must_wear if i in short]})
     # Even when the best model and the next use up all their time, the last still gets its turn.
-    run = Run("compose", 12, 40_000, seconds=BEST_S + COMPOSE_S + 5)
+    run = Run("compose", 12, 40_000, seconds=2 * BEST_S + COMPOSE_S + 10)
     made = (await graph.ainvoke({"run": run, "req": req}))["outfits"]
     return made.model_copy(update={"outfits": [o.model_copy(update={"item_ids": [own[i] for i in o.item_ids]})
                                                for o in made.outfits]})

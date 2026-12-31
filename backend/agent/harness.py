@@ -106,7 +106,7 @@ OUT_OF_REQUESTS = "Today’s free AI requests are used up. Try again tomorrow."
 _used_up: dict[str, float] = {}   # model -> when its daily quota ran out; skipped for USED_UP_S
 USED_UP_S = 600
 # model -> its failures in a row and when the last was. After one, the next call mostly works; after two in a
-# row, in our logs, none did. Such a model is asked last until REST_S have passed, then gets one try first.
+# row, in our logs, none did. Such a model is asked last until REST_S have passed, then comes first again.
 _failed: dict[str, tuple[int, float]] = {}
 REST_S = 180
 
@@ -222,8 +222,8 @@ class Run:
 
     async def ask(self, stage: str, contents: list, schema: type[T], system: str, timeout_s: int = 15,
                   models: list[str] | None = None, careful: int = 0) -> T:
-        """Get one schema-valid answer, moving to the next model on failure. `careful`: the seconds the best
-        model gets instead, to think a level more on its first try."""
+        """Get one schema-valid answer, moving to the next model on failure. The best model gets two tries
+        first. `careful`: the seconds each of them gets instead, to think a level more."""
         chain, failures = sorted(models or settings.agent_text_models, key=_resting), 0
         while failures < len(chain):
             alive = [m for m in chain if time.monotonic() - _used_up.get(m, -USED_UP_S) >= USED_UP_S]
@@ -235,7 +235,7 @@ class Run:
             best, started = model in settings.agent_dress_models[:1], time.monotonic()
             config = types.GenerateContentConfig(
                 system_instruction=system, response_mime_type="application/json", response_schema=schema,
-                thinking_config=_thinking(model, careful and not failures),
+                thinking_config=_thinking(model, bool(careful)),
             )
             try:
                 res = await self._call(model, contents, config, careful if careful and best else timeout_s)
@@ -248,8 +248,8 @@ class Run:
                 else:
                     if exc.code != 400:   # that is about what we sent, not about the model
                         _failed[model] = _failed.get(model, (0, 0))[0] + 1, time.monotonic()
-                    if exc.code == 503 and not failures and best:
-                        chain.insert(1, model)   # the best model is only busy: worth one more try, thinking less
+                    if exc.code in (503, None) and not failures and best:
+                        chain.insert(1, model)   # busy or silent, which often passes: people would rather wait
                     failures += 1
                 continue
             _failed.pop(model, None)

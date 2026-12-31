@@ -14,7 +14,7 @@ from agent import dress_graph, harness, plan, stages, store, style_graph, sugges
 from agent.harness import AgentError
 from agent.photos import Photo
 from agent.schemas import (
-    AnswerRequest, BriefRequest, ComposeRequest, Dressed, FeedbackRequest, GarmentTags, Planned,
+    AnswerRequest, BriefRequest, ComposeRequest, Dressed, FeedbackRequest, GarmentTags, NeverRequest, Planned,
     PlanRequest, SuggestRequest,
 )
 
@@ -96,6 +96,16 @@ async def outfits(request: Request, body: ComposeRequest):
         knock.cancel()
 
 
+@router.post("/never")
+@limiter.limit("30/hour;120/day")
+async def never(request: Request, body: NeverRequest):
+    """What someone typed that they never wear, in any language, as names that code can match with labels."""
+    try:
+        return {"names": await stages.never(harness.Run("never", 3, 5_000), body.text)}
+    except AgentError as exc:
+        raise HTTPException(exc.status, exc.message)
+
+
 @router.post("/suggest")
 @limiter.limit("30/hour;120/day")
 async def suggest_pieces(request: Request, body: SuggestRequest):
@@ -128,13 +138,14 @@ async def trace():
 @router.post("/render")
 @limiter.limit("60/hour;150/day")
 async def render(request: Request, garments: list[UploadFile] = File(...), person: UploadFile | None = File(None),
-                 style: str = Form("", max_length=300), names: str = Form("", max_length=1200)):
+                 style: str = Form("", max_length=300), names: str = Form("", max_length=1200),
+                 build: str = Form("", max_length=80)):
     if len(garments) > stages.MAX_PIECES:
         raise HTTPException(400, f"Pick at most {stages.MAX_PIECES} garments.")
     person_img = await _read(person, "Your photo") if person else None
     items = [await _read(g, "Garment photo") for g in garments]
     try:
-        data, mime = await stages.render(person_img, items, style, names)
+        data, mime = await stages.render(person_img, items, style, names, build)
     except AgentError as exc:
         raise HTTPException(exc.status, exc.message)
     return {"image": base64.b64encode(data).decode(), "mime": mime}

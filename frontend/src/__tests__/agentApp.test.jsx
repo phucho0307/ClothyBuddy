@@ -27,6 +27,7 @@ describe('Clothy Buddy', () => {
     expect(start).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Menswear' }))
     await user.click(start)
+    await user.click(await screen.findByRole('button', { name: 'Skip all' }))
     await lookUp(user)
     await waitFor(() => expect(sent).toEqual({ style: 'goth', wear: 'men' }))
   })
@@ -169,7 +170,7 @@ describe('Clothy Buddy', () => {
     expect(await screen.findByRole('button', { name: /wardrobe first/ })).toHaveClass('glow')
     expect(fetch).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: 'Wardrobe' }))
-    expect(screen.getByText('One clear photo per item.')).toBeInTheDocument()
+    expect(screen.getByText('One clear photo per item, nobody in it.')).toBeInTheDocument()
     expect(screen.queryByText('Ready to make your outfits?')).toBeNull()
   })
 
