@@ -2000,10 +2000,10 @@ def test_a_spent_daily_quota_is_named_and_each_model_tried_once(monkeypatch):
 
 def test_the_last_model_with_quota_still_gets_retries(monkeypatch):
     spent = api_error(429, "Quota exceeded: GenerateRequestsPerDayPerProjectPerModel-FreeTier")
-    used = fake_gemini(monkeypatch, spent, SdkTimeout(), spent, SdkTimeout(), '{"outfits": []}')
+    used = fake_gemini(monkeypatch, spent, SdkTimeout(), SdkTimeout(), '{"outfits": []}')
     assert asyncio.run(Run("t", 9, 10_000_000).ask("s", ["x"], OutfitSet, "")).outfits == []
-    a, b, c = list(dict.fromkeys(settings.agent_text_models))
-    assert [m for m, _ in used] == [a, b, c, b, b]
+    first, last = dict.fromkeys(settings.agent_text_models)
+    assert [m for m, _ in used] == [first, last, last, last]
 
 
 def test_safety_block_stops_at_once_with_a_clear_message(monkeypatch):
@@ -2097,18 +2097,13 @@ def test_only_outfit_building_uses_the_scarce_model(api, monkeypatch):
     assert slow == ["compose"]   # the one step worth a longer think
 
 
-def test_thinking_is_off_in_the_form_each_model_accepts(monkeypatch):
-    used = fake_gemini(monkeypatch, *['{"outfits": []}'] * 4)
-    monkeypatch.setattr(settings, "agent_text_models", ["gemini-3.5-flash-lite"])
-    asyncio.run(Run("t", 5, 10_000_000).ask("s", ["x"], OutfitSet, ""))
-    monkeypatch.setattr(settings, "agent_text_models", ["gemini-2.5-flash"])
+def test_each_model_thinks_as_little_as_it_accepts(monkeypatch):
+    used = fake_gemini(monkeypatch, *['{"outfits": []}'] * 3)
     asyncio.run(Run("t", 5, 10_000_000).ask("s", ["x"], OutfitSet, ""))
     asyncio.run(Run("t", 5, 10_000_000).ask("s", ["x"], OutfitSet, "", models=["gemini-4-hydrogen"]))
     monkeypatch.setattr(settings, "agent_daily_usd", 99)
     asyncio.run(Run("t", 5, 10_000_000).ask("s", ["x"], OutfitSet, "", models=["gemini-4-hydrogen"], careful=True))
-    assert used[2][1].thinking_level == "LOW" and used[3][1].thinking_level == "MEDIUM"   # it refuses minimal
-    assert used[0][1].thinking_level == "MINIMAL" and used[0][1].thinking_budget is None
-    assert used[1][1].thinking_budget == 0 and used[1][1].thinking_level is None
+    assert [t.thinking_level for _, t in used] == ["MINIMAL", "LOW", "MEDIUM"]   # Hydrogen refuses minimal
 
 
 def test_embedding_waits_out_the_per_minute_quota(monkeypatch):

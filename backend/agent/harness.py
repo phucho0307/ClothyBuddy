@@ -32,7 +32,6 @@ TEXT_PRICES = {
     "gemini-4-hydrogen": (1.50, 7.50),
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-3.5-flash-lite": (0.30, 2.50),
-    "gemini-2.5-flash": (0.30, 2.50),
 }
 IMAGE_PRICES = {  # USD per 1K image
     "gemini-3.1-flash-lite-image": 0.0336,
@@ -166,9 +165,7 @@ _embed_pace = _Pace()
 def _thinking(model: str, careful: bool = False) -> types.ThinkingConfig:
     """The least each model accepts: someone is waiting, and thinking adds billed tokens. When `careful`, the
     best model gets a level more: https://artificialanalysis.ai/models/gemini-4-hydrogen has it at 22 on low, 36 on medium.
-    2.5 takes a budget, later models a level, and only the small ones go down to minimal."""
-    if model.startswith("gemini-2"):
-        return types.ThinkingConfig(thinking_budget=0)
+    Only the small ones go down to minimal."""
     return types.ThinkingConfig(thinking_level="minimal" if "-lite" in model else "medium" if careful else "low")
 
 
