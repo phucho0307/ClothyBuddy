@@ -2015,7 +2015,7 @@ def test_safety_block_stops_at_once_with_a_clear_message(monkeypatch):
 
 def test_the_best_model_gets_a_second_try_when_it_is_only_busy(monkeypatch):
     busy, ask = api_error(503, "The model is overloaded"), lambda: asyncio.run(Run("t", 9, 10_000_000).ask(
-        "s", ["x"], OutfitSet, "", models=settings.agent_dress_models, careful=True))
+        "s", ["x"], OutfitSet, "", models=settings.agent_dress_models, careful=60))
     used = fake_gemini(monkeypatch, busy, '{"outfits": []}')
     ask()
     assert [(m, t.thinking_level.value) for m, t in used] == [("gemini-4-hydrogen", "MEDIUM"), ("gemini-4-hydrogen", "LOW")]
@@ -2028,6 +2028,28 @@ def test_the_best_model_gets_a_second_try_when_it_is_only_busy(monkeypatch):
     ask()
     assert [m for m, _ in used] == ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]   # too slow once: don't wait again
     assert settings.agent_dress_models.count("gemini-4-hydrogen") == 1   # the setting itself is left alone
+
+
+def test_the_best_model_gets_a_minute_to_pick_and_the_others_still_get_their_turn(monkeypatch):
+    clock, asked = [1000.0], []
+
+    async def call(self, model, contents, config, timeout_s):
+        self._admit()
+        asked.append((model, timeout_s))
+        if model != settings.agent_dress_models[-1]:   # silent until its time is up
+            clock[0] += timeout_s
+            raise harness.ModelDown("TimeoutError")
+        return SimpleNamespace(text=ALL_LOOKS.model_dump_json(), candidates=None, prompt_feedback=None, usage_metadata=None)
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(harness.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(harness.asyncio, "sleep", sleep)
+    monkeypatch.setattr(Run, "_call", call)
+    made = asyncio.run(dress_graph.dress(ComposeRequest.model_validate({"brief": BRIEF, "garments": WARDROBE})))
+    assert asked == [("gemini-4-hydrogen", 60), ("gemini-3.5-flash-lite", 30), ("gemini-3.1-flash-lite", 30)]
+    assert len(made.outfits) == 2 and not made.error   # a model picked them, not code
 
 
 def test_a_model_that_keeps_failing_is_not_waited_for_in_the_next_steps(monkeypatch):
@@ -2084,7 +2106,7 @@ def test_only_outfit_building_uses_the_scarce_model(api, monkeypatch):
 
     async def ask(self, stage, contents, schema, system, timeout_s=15, models=None, careful=False):
         chains[stage] = models
-        slow.extend([stage] * careful)
+        slow.extend([stage] * bool(careful))
         if schema is Wishes:
             return Wishes(wants=[], refuses=["jeans"])
         return ALL_LOOKS if schema is OutfitSet else NeedsCheck.model_validate(
@@ -2102,7 +2124,7 @@ def test_each_model_thinks_as_little_as_it_accepts(monkeypatch):
     asyncio.run(Run("t", 5, 10_000_000).ask("s", ["x"], OutfitSet, ""))
     asyncio.run(Run("t", 5, 10_000_000).ask("s", ["x"], OutfitSet, "", models=["gemini-4-hydrogen"]))
     monkeypatch.setattr(settings, "agent_daily_usd", 99)
-    asyncio.run(Run("t", 5, 10_000_000).ask("s", ["x"], OutfitSet, "", models=["gemini-4-hydrogen"], careful=True))
+    asyncio.run(Run("t", 5, 10_000_000).ask("s", ["x"], OutfitSet, "", models=["gemini-4-hydrogen"], careful=60))
     assert [t.thinking_level for _, t in used] == ["MINIMAL", "LOW", "MEDIUM"]   # Hydrogen refuses minimal
 
 

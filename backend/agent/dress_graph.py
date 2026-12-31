@@ -36,7 +36,8 @@ from agent.schemas import ComposeRequest, Dressed, Garment, NeedsCheck, Outfit, 
 from config import settings
 
 MAX_PER_CATEGORY = 20  # the model sees at most this many pieces of each kind
-COMPOSE_S = 30         # the best model thinks it through first; leaves time for others if it fails
+BEST_S = 60            # the best model thinks it through first, and on a slow day that takes most of a minute
+COMPOSE_S = 30         # the small models answer in seconds or not at all
 TIMEOUT_S = 20         # repair changes little, so it thinks less; someone is waiting
 READ_S = 15            # reading the added words must leave time to pick the clothes
 OUTFITS = 3            # how many to offer when the wardrobe allows it
@@ -272,7 +273,7 @@ async def compose(state: State) -> Command:
     if not (error := state["req"].brief.error):
         try:
             result = await state["run"].ask("compose", [state["prompt"]], OutfitSet, stages.COMPOSE_SYSTEM,
-                                            COMPOSE_S, settings.agent_dress_models, careful=True)
+                                            COMPOSE_S, settings.agent_dress_models, careful=BEST_S)
             return Command(goto="check", update={"result": result})
         except AgentError as exc:
             if exc.message == CANT_HELP:   # refused, not down
@@ -527,6 +528,8 @@ async def dress(req: ComposeRequest) -> Dressed:
     own = {s: i for i, s in short.items()}
     req = req.model_copy(update={"garments": [g.model_copy(update={"id": short[g.id]}) for g in req.garments],
                                  "must_wear": [short[i] for i in req.must_wear if i in short]})
-    made = (await graph.ainvoke({"run": Run("compose", 12, 40_000, seconds=65), "req": req}))["outfits"]
+    # Even when the best model and the next use up all their time, the last still gets its turn.
+    run = Run("compose", 12, 40_000, seconds=BEST_S + COMPOSE_S + 5)
+    made = (await graph.ainvoke({"run": run, "req": req}))["outfits"]
     return made.model_copy(update={"outfits": [o.model_copy(update={"item_ids": [own[i] for i in o.item_ids]})
                                                for o in made.outfits]})
