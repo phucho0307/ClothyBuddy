@@ -515,6 +515,23 @@ SPOILS = re.compile(r"\b(hold|carry|sip|drink|smok|sit|kneel|crouch)|\barms? (cr
                     r"\b(cross|fold)\w* (their )?arms", re.I)
 
 
+GOOD_LOOKING = ("They are good-looking: well rested, clear healthy skin, freshly styled hair, good posture and a relaxed, "
+                "confident hint of a smile. ")
+# Nothing here may change whose face it is, their age, their body or their skin tone. Asked for a fresh cut, it once shaved
+# the head.
+TOUCH_UP = ("Retouch this photo of the person in image 1, lightly, the way a good portrait photographer does for a client. They "
+            "stay clearly the same person: same face shape, features, age, skin tone, body, expression, clothes and framing, "
+            "with their own freckles, moles and lines. Change only this: hair fresh from a good hairdresser, tidy and shiny, "
+            "with its own length, parting and natural wave or curl; even, healthy, glowing skin without blemishes or shadows "
+            "under the eyes; bright, rested eyes; soft, bright light from the front; shoulders back.")
+
+
+async def touch_up(person: Photo) -> Photo:
+    """Their photo as they would like to see it, for every outfit to be drawn from. A drawing copies whoever it is shown,
+    so asking for a better look in the outfit's own picture changes nothing."""
+    return await Run("portrait", 2).draw("portrait", [person], TOUCH_UP, person=True)
+
+
 async def _look_at(run: Run, garments: list[Photo], labels: list[str],
                    style: str) -> tuple[list[Photo], list[str], str, str]:
     """Each photo cut down to its garment, its label with how a bag is worn, a place for the picture and a pose. Out of
@@ -553,7 +570,7 @@ async def render(person: Photo | None, garments: list[Photo], style: str, names:
         extra = keep - first + 1
         worn = worn[:extra] + [f"{label} (in image {slots})" for label in labels[extra:]]
     who = ("The model is the person in image 1: same face, hair, skin tone and body shape. "
-           if person else f"They are {build}. " if build else "")
+           if person else (f"They are {build}. " if build else "") + GOOD_LOOKING)
     # Both follow a short, concrete description better than a list of rules.
     look = f"Realistic full-body fashion photo of one adult model alone, head to shoes, {style} style setting and pose."
     if on_modal():

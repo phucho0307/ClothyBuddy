@@ -5,7 +5,7 @@ import base64
 import json
 import logging
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -133,6 +133,20 @@ async def feedback(request: Request, body: FeedbackRequest):
 async def trace():
     """Today's calls per step: counts, tokens, cost, time. No content."""
     return {"spent_today": round(store.spent_today(), 6), "steps": store.trace_summary()}
+
+
+@router.post("/portrait")
+@limiter.limit("20/hour;40/day")
+async def portrait(request: Request, person: UploadFile = File(...)):
+    """Their photo, lightly touched up; nothing is kept here. 204 without our own GPU: no other was tried on faces."""
+    photo = await _read(person, "Your photo")
+    if not harness.on_modal():
+        return Response(status_code=204)
+    try:
+        data, mime = await stages.touch_up(photo)
+    except AgentError as exc:
+        raise HTTPException(exc.status, exc.message)
+    return {"image": base64.b64encode(data).decode(), "mime": mime}
 
 
 @router.post("/render")

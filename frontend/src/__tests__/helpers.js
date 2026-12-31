@@ -45,6 +45,7 @@ beforeEach(async () => {
   window.scrollTo = vi.fn()
   Object.keys(routes).forEach(k => delete routes[k])
   routes.render = () => reply({ image: 'aW1n', mime: 'image/png' })
+  routes.portrait = () => reply(null, 204)
   routes.feedback = () => reply({}, 204)
   routes.suggest = () => stream({ type: 'pieces', pieces: [] })
   global.fetch = vi.fn(async (url, options) => routes[url.split('/').pop()](options))

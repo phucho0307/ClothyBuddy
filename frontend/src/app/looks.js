@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react'
 import { build } from './about.js'
-import { drawLook } from './client.js'
+import { drawLook, touchUp } from './client.js'
 import { toStored } from './images.js'
+import { change } from './store.js'
 
 export const MAX_PIECES = 8   // the most the server draws in one picture
 
@@ -24,6 +25,27 @@ const same = (a, b) => [...a].sort().join() === [...b].sort().join()
 export const asMade = (look) => !look.made || same(look.made, look.item_ids)
 export const pictureOf = (look) => (look.mine || asMade(look)) && look.image || null
 
+// People are drawn from a touched-up copy of their photo, made once and kept beside it as `best`. Drawings that start
+// together wait for the same one. When it can't be made, the photo itself does.
+let last = {}   // the photo last touched up, and its copy
+const atTheirBest = (person) => {
+  if (!person || person.best) return person?.best
+  const { image } = person
+  if (last.of !== image) {
+    const copy = touchUp(image).then(async made => {
+      if (!made) return image
+      const best = await toStored(made)
+      await change('kv', 'person', row => row.image.at === image.at ? { ...row, best } : row)
+      return best
+    }).catch(() => {
+      last = {}
+      return image
+    })
+    last = { of: image, copy }
+  }
+  return last.copy
+}
+
 // Draws looks and remembers which are under way or failed: [{ [look id]: { drawing, failed } }, draw].
 // `keep` stores what a finished picture changes.
 export function useDrawing(person, garments, about) {
@@ -34,8 +56,9 @@ export function useDrawing(person, garments, about) {
   const draw = async (look, scene, keep) => {
     set(look.id, { drawing: true })
     try {
-      const { person, garments, about } = now.current
-      const image = await toStored(await drawLook(person, garments, look.item_ids, scene, build(about)))
+      const photo = await atTheirBest(now.current.person)
+      const { garments, about } = now.current
+      const image = await toStored(await drawLook(photo, garments, look.item_ids, scene, build(about)))
       await keep({ image, made: look.item_ids, ...(!asMade(look) && { why: '', missing: '' }) })
       set(look.id, {})
     } catch (e) {

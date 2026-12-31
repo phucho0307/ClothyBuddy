@@ -1619,6 +1619,28 @@ def test_render_works_with_or_without_a_photo_of_the_user(api, monkeypatch, with
     assert ("person in image 1" in seen["prompt"]) is with_person is seen["person"]
 
 
+def test_only_a_made_up_model_is_asked_to_look_good_in_the_outfit_picture(monkeypatch):
+    """Asked for there, it changed nothing about the user, and now and then their own clothes stayed on."""
+    fake_find(monkeypatch)
+    seen, prompts = fake_draw(monkeypatch), []
+    for person in (None, (b"me", "image/jpeg")):
+        asyncio.run(stages.render(person, [(make_image_bytes(), "image/jpeg")], "goth", "black tee"))
+        prompts.append(seen["prompt"])
+    assert [stages.GOOD_LOOKING in p for p in prompts] == [True, False]
+
+
+def test_their_photo_is_touched_up_and_stays_them(api, monkeypatch):
+    seen, photo = fake_draw(monkeypatch), make_image_bytes()
+    send = lambda: api.post("/api/agent/portrait", files={"person": ("me.jpg", photo, "image/jpeg")})
+    monkeypatch.setattr(settings, "modal_url", "")
+    assert send().status_code == 204 and not seen   # only our own GPU was tried on faces
+    fake_modal(monkeypatch)
+    assert send().json() == {"image": "aW1n", "mime": "image/png"}
+    assert seen["images"] == [(photo, "image/jpeg")] and seen["person"]
+    assert "same face shape, features, age, skin tone, body" in seen["prompt"]
+    assert api.post("/api/agent/portrait", files={"person": ("me.txt", b"x", "text/plain")}).status_code == 400
+
+
 def test_surprise_me_is_no_style_to_draw_in(monkeypatch):
     fake_find(monkeypatch)
     drawn = fake_draw(monkeypatch)

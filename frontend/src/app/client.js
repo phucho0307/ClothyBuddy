@@ -130,13 +130,21 @@ const ORDER = ['onepiece', 'top', 'bottom', 'outerwear', 'shoes', 'accessory']
 const label = (g) => [/fitted|loose/.test(g.fit) && g.fit, g.colour, g.fabric, g.type].filter(Boolean).join(' ')
   .concat(g.detail ? `, ${g.detail}` : '').replaceAll(';', ',')
 
+// Their photo, lightly touched up, or null where the server can't do that.
+export async function touchUp(photo) {
+  const form = new FormData()
+  form.append('person', toBlob(photo), 'me.jpg')
+  const res = await send('/portrait', { method: 'POST', body: form })
+  return res.status === 204 ? null : picture(await res.json().catch(dropped))
+}
+
 // Main pieces first: past the model's photo limit, the extras share one combined photo.
-export async function drawLook(person, garments, itemIds, style, build) {
+export async function drawLook(photo, garments, itemIds, style, build) {
   const pieces = itemIds.map(id => garments.find(g => g.id === id)).filter(Boolean)
     .sort((a, b) => ORDER.indexOf(a.category) - ORDER.indexOf(b.category))
   if (!pieces.length) throw new Error('Add a piece first.')   // its clothes were deleted, or it is only a photo
   const form = new FormData()
-  if (person) form.append('person', toBlob(person.image), 'me.jpg')
+  if (photo) form.append('person', toBlob(photo), 'me.jpg')
   else if (build) form.append('build', build)   // without a photo a model wears it, of their age and size
   form.append('style', style)
   form.append('names', pieces.map(label).join('; ').slice(0, 1200))
