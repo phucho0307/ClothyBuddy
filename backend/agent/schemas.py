@@ -227,6 +227,29 @@ class NeedsCheck(BaseModel):
     looks: list[LookCheck] = Field(description="One per outfit")
 
 
+# --- What to buy -----------------------------------------------------------
+
+class SuggestRequest(ComposeRequest):
+    """What the outfits were made from, and what came of it."""
+    outfits: list[Outfit] = Field(min_length=1, max_length=5)
+    note: str = Field(default="", max_length=2000)   # why they are not quite what was asked
+
+
+class ToBuy(BaseModel):
+    category: Category
+    name: str = Field(description="What a shop would call it, 2 to 5 words: colour, fabric if it matters, type")
+    fabric: str = Field(description="What it is mostly made of")
+    why: str = Field(description="What it does for these outfits that their own clothes can't, said to the person "
+                                 "(\"you\") in plain everyday words, one sentence under 12 words")
+    goes_with: list[str] = Field(description="Ids of 2 or 3 garments they own that they would wear it with")
+    look: str = Field(description="It as an object, for someone who will draw it: colour, fabric, cut, details and how "
+                                  "it lies, both shoes of a pair. Never a body or a background. Under 25 words")
+
+
+class ToBuyList(BaseModel):
+    pieces: list[ToBuy]
+
+
 # --- Drawing ---------------------------------------------------------------
 
 class Box(BaseModel):

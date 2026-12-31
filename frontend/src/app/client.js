@@ -35,9 +35,8 @@ export async function tagGarment(blob) {
   return (await send('/tag', { method: 'POST', body: form })).json().catch(dropped)
 }
 
-// Reads newline-delimited JSON; calls onStep for progress.
-// Returns { brief } or, when the agent needs one answer first, { question }.
-async function readStream(res, onStep) {
+// Reads newline-delimited JSON, one event at a time.
+async function* events(res) {
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
@@ -46,15 +45,20 @@ async function readStream(res, onStep) {
     buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
     const lines = buffer.split('\n')
     buffer = lines.pop()
-    for (const line of lines) {
-      const event = JSON.parse(line)
-      if (event.type === 'step') onStep(event.text)
-      if (event.type === 'error') throw new Error(event.message)
-      if (event.type === 'brief') return { brief: event.brief }
-      if (event.type === 'question') return { question: event }
-    }
-    if (done) throw new Error('The connection dropped. Try again.')
+    for (const line of lines) yield JSON.parse(line)
+    if (done) return
   }
+}
+
+// Calls onStep for progress. Returns { brief } or, when the agent needs one answer first, { question }.
+async function readStream(res, onStep) {
+  for await (const event of events(res)) {
+    if (event.type === 'step') onStep(event.text)
+    if (event.type === 'error') throw new Error(event.message)
+    if (event.type === 'brief') return { brief: event.brief }
+    if (event.type === 'question') return { question: event }
+  }
+  throw new Error('The connection dropped. Try again.')
 }
 
 export async function researchStyle(style, wear, onStep, signal) {
@@ -91,6 +95,18 @@ export async function composeOutfits({ garments, must, ...ask }, signal) {
   return res.json().catch(dropped)
 }
 
+const picture = ({ image, mime }) => new Blob([Uint8Array.from(atob(image), c => c.charCodeAt(0))], { type: mime })
+
+// What to buy to suit the style better: onPieces gets them in words, then onPicture each drawing, with its place.
+export async function suggestPieces({ garments, outfits, ...ask }, onPieces, onPicture, signal) {
+  const made = outfits.map(({ name, why, item_ids, missing }) => ({ name, why, item_ids, missing }))
+  const own = words(garments, made.flatMap(o => o.item_ids))
+  for await (const event of events(await send('/suggest', json({ ...ask, garments: own, outfits: made }, signal)))) {
+    if (event.type === 'pieces') onPieces(event.pieces)
+    if (event.type === 'picture') await onPicture(event.piece, picture(event))
+  }
+}
+
 // One outfit per event; `keep` holds looks to plan around instead of replacing. Returns { looks, simple, note,
 // error }: `simple` are the events no AI dressed, `note` says why, `error` why it dressed none.
 export async function planWeek(events, garments, keep, vibe, wear, signal) {
@@ -113,6 +129,5 @@ export async function drawLook(person, garments, itemIds, style) {
   form.append('style', style)
   form.append('names', pieces.map(label).join('; ').slice(0, 1200))
   pieces.forEach(g => form.append('garments', toBlob(g.image), 'garment.jpg'))
-  const { image, mime } = await (await send('/render', { method: 'POST', body: form })).json().catch(dropped)
-  return new Blob([Uint8Array.from(atob(image), c => c.charCodeAt(0))], { type: mime })
+  return picture(await (await send('/render', { method: 'POST', body: form })).json().catch(dropped))
 }

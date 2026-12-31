@@ -9,7 +9,7 @@ Prices and terms below were checked on 21 December 2026.
 | Data | Where it is kept | When it leaves the device |
 |---|---|---|
 | Clothing photos | Device only | Once each to be labelled, and each time outfits are drawn. Our server does not save them. |
-| Labels ("black wool coat") | Device only | As plain words, each time outfits are built |
+| Labels ("black wool coat") | Device only | As plain words, each time outfits are built or advice is given |
 | Body photo | Device only | Each time outfits are drawn, with the clothes in them |
 | Saved looks | Device only | Never |
 | Last six results | Device only | Never |
@@ -43,6 +43,9 @@ text ──► STYLE GRAPH ─────────────────�
          ─ search ─ store chunks ─ retrieve                        ─ (repair) ─ score         find ─ cut out
          ─ check ─ (search again)                                                             ─ draw
          ─ (once more, as a wider style)
+
+outfits ──► ADVISE ──► pieces worth buying
+            ask ─ check ─ draw
 ```
 
 Two LangGraph graphs, split on purpose: the style graph reads the web and sees only public text; the dress graph sees the wardrobe and has no web access.
@@ -66,6 +69,7 @@ Outfits combined by code never replace ones a model chose, and are drawn only wh
 3. **Confirm.** The user unticks rules they don't want. This is the approval step.
 4. **Compose (dress graph).** If the user added words of their own under the brief ("Where to?"), a small model first lists what they ask for and rule out there. Code then takes out what they rule out, and what the style avoids unless they asked for it, so no later step has to work for it to stay out. If no outfit is possible without a refused piece, it stays, and the outfit says so. Up to 5 pieces marked **Must wear** come before all of that: every outfit has them, no check takes them off, and code leaves out only what can't be worn at once. The closest of the rest go to the model: at most 20 per category, one of each type and colour before a second of the same. If nothing fits the brief, it still builds the closest outfits and names the missing piece. The model gets the brief, the request as typed ("no jeans", "something red") and those labels, no photos. When a model leaves the trousers or shoes out because none suit the occasion, code adds the closest they own and asks the model whether another suits better. Code rejects made-up garments, duplicates and unwearable outfits (a dress with trousers, two coats, three tops, more than 8 pieces) and allows one repair, also when every outfit wears the same top or bottom and there are others, or when one has nothing they asked for. All good outfits are shown, best match first and different before similar; if the model gives none twice, code picks the closest pieces itself. Above them stands one sentence, written by code, when they are not quite what was asked: "You said no jeans, but nothing else you own completes an outfit", or "No tailored trousers in your wardrobe yet, so these are the closest." The person's needs (show muscles, rain, sore feet) come before the brief: a second call that sees the needs but not the brief flags outfits that go against them (a coat over what they want to show counts, unless it is cold or wet), before and after repair. Code takes a flagged coat or accessory off by itself; other clashes go to repair. If the check fails, the outfits are still returned and the trace counts it, but unchecked ones never replace checked ones. No new model call starts after 95 seconds. Rules the user keeps or removes are fed back to rank rules next time.
 5. **Render.** Automatic. Each outfit becomes one generated photo of the user wearing it, or of a model if they have not added their photo. First each garment is cut out of its photo: one cheap vision call says where it is, and code crops it. A drawing copies any face or room it is shown, so whole photos mixed the user up with whoever wore the clothes in them. If that call fails, whole photos are used and the trace counts it. A picture that is refused, by Cloudflare's filter or by the check for nudity on our own GPU, is tried once more in a calmer pose. The same vision call says how a bag or accessory is worn, because a bag that was only named went missing now and then, and names a place that suits the style. On our own GPU the user is first cut out of the room in their photo, or the picture shows that room again. What stopped people looking pasted in was light from one side, a shadow on the ground and a natural pose. The same call names three poses that suit the style, and outfits take them in turn. Code drops a pose that hides the clothes or puts something in the hands, because the small model names those even when told not to. The GPU sleeps when there is nothing to draw, and is woken while the outfits are still being chosen. The real clothes are shown underneath. This is the main result and most of the cost: about $0.11 for 3 pictures.
+6. **Advise** (`suggest.py`). Automatic, once a model's outfits are on screen, so nobody waits for it. A small model gets the brief, the outfits, what was missing while they were made and the wardrobe, all in words, and names up to 3 pieces worth buying. Code drops what the person owns already, be it in another fabric, what they or the style rule out, and a second piece of the same kind. Cloudflare then draws each piece from a description the model wrote; no photo and nothing the person typed goes there. These are ideas, not products: this step sees the wardrobe, so it can't look in shops. When the call fails there is no advice and nothing is said; when only a picture does, the words stand alone.
 
 Every loop is bounded (one question, one follow-up search, one wider style, one repair), and a second pass is a bonus: if it fails or comes back worse, the first answer still stands. `tests/test_loops.py` checks this by playing a model, search and network that misbehave at random. It is cheaper, faster and testable than a free-running agent.
 
@@ -77,10 +81,10 @@ Every loop is bounded (one question, one follow-up search, one wider style, one 
 
 | Control | Setting |
 |---|---|
-| Calls per run | tag 5, style 26, compose 12, week plan 8, render 6 |
-| Tokens per run | tag 4k, style 90k, compose 40k, week plan 80k |
+| Calls per run | tag 5, style 26, compose 12, week plan 8, render 6, advice 8 |
+| Tokens per run | tag 4k, style 90k, compose 40k, week plan 80k, advice 20k |
 | Daily spend, all users | $1.00 (`AGENT_DAILY_USD`) |
-| Rate limits per IP per hour | tag 120, style 20, compose 30, render 60 |
+| Rate limits per IP per hour | tag 120, style 20, compose 30, render 60, advice 30 |
 | Embeddings | paced under the free tier's 100 a minute; if room is more than 12 s away, chunks are ranked by fashion terms instead |
 | Timeouts | 15 s text, 60 s picking outfits with Hydrogen and 30 s with the others, 20 s repairing them, 60 s a week plan, 90 s image; our own GPU gets up to 4 minutes to wake |
 | Busy or broken model | next model in the list; Hydrogen gets a second try first when it is only busy. A model that fails twice in a row is asked last for 3 minutes, so the next steps don't wait for it too |
@@ -98,6 +102,7 @@ Every loop is bounded (one question, one follow-up search, one wider style, one 
 | Research a new style | $0.005 for the model, plus 2 or 3 searches | measured on goth, old money, y2k; 15–60 s on the free embedding tier |
 | Same style again that month, any user | $0 | verified briefs are cached |
 | Build outfits | $0 on the free tier; at list price $0.01–0.02 with Hydrogen, $0.001–0.002 with Flash Lite | measured with 17 garments |
+| Advice on what to buy, with 3 pictures | $0 on the free tiers; $0.001 at list price for the words | 1–3 s for the words and about 2 s a picture. A piece takes 1% of Cloudflare's free day with FLUX.2 klein 4B |
 | One picture on our own GPU | $0.01 once it is awake; $0.11 for 3 pictures with waking it and the quiet minute before it sleeps | measured against Modal's bill, which was 5% less |
 | One picture elsewhere | $0 on Cloudflare (a day's free allowance is about 75 with FLUX.2 klein 4B, 4 with FLUX.2 dev), $0.034 on Gemini | Gemini's is the list price, not yet run |
 
@@ -114,6 +119,7 @@ What keeps it cheap: label once, share briefs, and send words instead of photos 
 - **Thinking: the least each model accepts.** More was tried for reading sources, once per style on 3.1 Flash Lite: 20 rules confirmed instead of 18 on low and 21 instead of 19 on medium, for twice the time. That is too small and too few runs to act on. Not tried yet for the needs check.
 - **Images: Qwen-Image-2.1-Turbo on our own GPU** (`backend/modal_app.py`) when it is set up. It takes every garment as a photo of its own, where Cloudflare takes four, and in our tests kept printed words, logos and the face right. The full model drew no better in four times the time; it was the best open model on [Arena's picture-editing list](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset) of 2026-12-16, and 25th of all. An A100 with 80 GB takes about 13 s a picture and 40 s or more to wake; an H100 takes half as long to draw but costs more per search. Photos are read at 768 px: 1024 px took a third longer and looked the same. Pictures are 1280 × 1728: at 1056 × 1408 faces came out smooth as plastic, and 1536 × 2048 took a third longer and looked the same. **Its licence covers research and evaluation only: a public or paid app needs a licence from Qwen, or another model.**
 - **Without it, FLUX.2 on Cloudflare**, free up to a daily allowance: klein 4B by default, dev for sharper pictures. Without either, `gemini-3.1-flash-lite-image` ($0.0336 each), half the price of the full Flash image model.
+- **Pieces worth buying: always FLUX.2 klein 4B on Cloudflare**, whatever draws the outfits. One plain object on grey needs no sharper model, and the GPU stays for the outfits.
 - **Search: Tavily**, not Google Search grounding. Google's terms forbid caching grounded results or showing them to anyone but the person who asked, which rules out shared briefs, and grounding is not on the free API tier. Tavily is reported to include 1,000 free searches a month, then about $0.008 each. Confirm that, and its caching terms, when you sign up.
 - **Age.** Google's Gemini terms bar apps aimed at, or likely to be used by, under-18s. The 18+ prompt was removed on request; revisit before a public launch.
 

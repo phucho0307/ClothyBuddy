@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import * as store from './store.js'
-import { answerQuestion, composeOutfits, researchStyle, sendFeedback } from './client.js'
+import { answerQuestion, composeOutfits, researchStyle, sendFeedback, suggestPieces } from './client.js'
 import { shrink, toStored } from './images.js'
 import { pictureOf, piecesOf, together, useDrawing } from './looks.js'
 import Banner from './Banner.jsx'
 import MustWear from './MustWear.jsx'
 import Outfit, { Frame } from './Outfit.jsx'
+import ToBuy from './ToBuy.jsx'
 import { FileButton, Grow, Lines, MATCHING, Working } from './Controls.jsx'
 
 const EXAMPLES = ['Goth', 'Y2K', 'Old money', 'Surprise me']
 
 export default function StyleView({ garments, looks, person, wear, opened, onOpen, reload, tell, goToWardrobe }) {
   const [typed, setTyped] = useState('')
-  // The result on screen: { id, typed, said, context, must, brief, skipped, outfits, note, simple }. The last two:
-  // why the outfits are not quite what was asked, and whether code picked them because no AI could.
+  // The result on screen: { id, typed, said, context, must, brief, skipped, outfits, note, simple, buy }. The last three:
+  // why the outfits are not quite what was asked, whether code picked them because no AI could, and what to buy.
   const [run, setRun] = useState(null)
   const [recent, setRecent] = useState([])
   const [question, setQuestion] = useState(null)   // { question, options, thread, typed }
@@ -24,6 +25,7 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
   const [step, setStep] = useState('')
   const [error, setError] = useState('')
   const [nudged, setNudged] = useState(0)   // bumps to replay the glow
+  const [advising, setAdvising] = useState([])   // the results whose pieces to buy are being named or drawn
   const stop = useRef(null)
   const [work, draw] = useDrawing(person, garments)
 
@@ -132,18 +134,33 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
     setBusy(from.id)
     const { brief, skipped, said, context, must } = from
     const rules = brief.rules.filter((_, i) => !skipped.includes(i))
-    const { outfits: made, note, error } = await composeOutfits(
-      { brief: { ...brief, rules }, garments: now.current, must, context, wear, said }, signal)
+    const asked = { brief: { ...brief, rules }, garments: now.current, context, wear, said }
+    const { outfits: made, note, error } = await composeOutfits({ ...asked, must }, signal)
     const simple = !!error
     if (simple && from.outfits.length && !from.simple) throw new Error(error)   // they never replace what an AI chose
     const outfits = made.map(o => ({ ...o, id: store.newId(), style: brief.style }))
     let before = { outfits: [] }
     await change(from.id, r => {
-      before = { outfits: r.outfits, note: r.note, simple: r.simple }
-      return { ...r, context, must, outfits, note, simple }
+      before = { outfits: r.outfits, note: r.note, simple: r.simple, buy: r.buy }
+      return { ...r, context, must, outfits, note, simple, buy: [] }
     })
-    if (!simple) outfits.forEach(o => drawFor(from.id, o))   // the day's few pictures are for what an AI chose
+    if (!simple) {   // the day's few pictures are for what an AI chose
+      outfits.forEach(o => drawFor(from.id, o))
+      if (outfits.length) advise(from.id, { ...asked, outfits, note }, signal)
+    }
     return before
+  }
+
+  // An extra, so nobody waits for it, and when it fails nothing is said. It is about these outfits: once others
+  // have taken their place, what still comes in is dropped.
+  const advise = async (id, asked, signal) => {
+    const set = (fn) => change(id, r => r.outfits[0]?.id === asked.outfits[0].id ? { ...r, buy: fn(r.buy || []) } : r)
+    setAdvising(ids => [...ids, id])
+    await suggestPieces(asked, pieces => set(() => pieces), async (n, blob) => {
+      const image = await toStored(blob)
+      set(buy => buy.map((p, i) => i === n ? { ...p, image } : p))
+    }, signal).catch(() => {})
+    setAdvising(ids => ids.filter((_, i) => i !== ids.indexOf(id)))   // a Redo may have added it again
   }
 
   const ruleTexts = (skipped) => run.brief.rules.filter((_, i) => run.skipped.includes(i) === skipped).map(r => r.text)
@@ -293,8 +310,9 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
             {shown.outfits.map(outfit => {
               const saved = looks.find(l => l.id === outfit.id)
               const look = saved || outfit   // it may have been changed in Looks
+              const tip = shown.buy?.length > 0 && { missing: '' }   // said below, with a picture
               return (
-                <Outfit key={look.id} look={{ ...look, ...work[look.id] }} garments={garments} must={mustIds} onMust={toggleMust}
+                <Outfit key={look.id} look={{ ...look, ...tip, ...work[look.id] }} garments={garments} must={mustIds} onMust={toggleMust}
                         onChange={patch => changeLook(shown.id, look.id, patch)}>
                   <button onClick={() => save(look)} disabled={!!busy || !!saved}>{saved ? 'Saved' : 'Save'}</button>
                   <button onClick={() => drawFor(shown.id, look)} disabled={work[look.id]?.drawing}>
@@ -304,6 +322,7 @@ export default function StyleView({ garments, looks, person, wear, opened, onOpe
               )
             })}
           </div>
+          {shown.buy?.length > 0 && <ToBuy pieces={shown.buy} garments={garments} drawing={advising.includes(shown.id)} />}
         </>
       )}
     </>

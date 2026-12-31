@@ -10,12 +10,12 @@ from fastapi.responses import StreamingResponse
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
-from agent import dress_graph, harness, plan, stages, store, style_graph
+from agent import dress_graph, harness, plan, stages, store, style_graph, suggest
 from agent.harness import AgentError
 from agent.photos import Photo
 from agent.schemas import (
     AnswerRequest, BriefRequest, ComposeRequest, Dressed, FeedbackRequest, GarmentTags, Planned,
-    PlanRequest,
+    PlanRequest, SuggestRequest,
 )
 
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -47,7 +47,7 @@ async def tag(request: Request, image: UploadFile = File(...)):
 
 
 def _stream(events):
-    """Newline-delimited JSON: steps, then a brief, a question or an error."""
+    """Newline-delimited JSON, a line for each event."""
     async def lines():
         try:
             async for event in events:
@@ -55,7 +55,7 @@ def _stream(events):
         except AgentError as exc:
             yield json.dumps({"type": "error", "message": exc.message}) + "\n"
         except Exception as exc:  # headers are already sent, so report in-band
-            log.error("style graph failed: %s", type(exc).__name__)
+            log.error("stream failed: %s", type(exc).__name__)
             yield json.dumps({"type": "error", "message": "Something broke. Try again."}) + "\n"
 
     return StreamingResponse(lines(), media_type="application/x-ndjson")
@@ -94,6 +94,13 @@ async def outfits(request: Request, body: ComposeRequest):
         raise HTTPException(exc.status, exc.message)
     finally:
         knock.cancel()
+
+
+@router.post("/suggest")
+@limiter.limit("30/hour;120/day")
+async def suggest_pieces(request: Request, body: SuggestRequest):
+    """What to buy to suit the style better: the pieces in words, then a picture of each as it is drawn."""
+    return _stream(suggest.suggest(body))
 
 
 @router.post("/plan", response_model=Planned)

@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     # Free pictures while testing. When both are set, Cloudflare draws instead of Gemini.
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
+    # Draws the pieces worth buying, from words. The lightest: a day's free allowance is 95 of these.
+    cloudflare_piece_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
     cloudflare_image_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
     # A GPU rented by the second (modal_app.py). When all three are set, it draws instead of both.
     modal_url: str = ""

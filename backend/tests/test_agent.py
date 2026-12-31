@@ -2,6 +2,7 @@
 (graphs, knowledge store, checks, routes). No key or network needed."""
 
 import asyncio
+import base64
 import io
 import json
 import re
@@ -15,10 +16,10 @@ from fastapi.testclient import TestClient
 from google.genai import errors
 from PIL import Image
 
-from agent import dress_graph, harness, knowledge, photos, plan, stages, store, style_graph
+from agent import dress_graph, harness, knowledge, photos, plan, stages, store, style_graph, suggest
 from agent.harness import AgentError, Run
 from agent.schemas import (Boxes, ComposeRequest, DraftBrief, GarmentTags, GateVerdict, NeedsCheck, OutfitSet, PlanEvent,
-                           PlanSet, Wishes)
+                           PlanSet, ToBuyList, Wishes)
 from config import settings
 from main import app
 from routers.agent import _until_left, limiter
@@ -1679,8 +1680,8 @@ def test_render_packs_extra_garments_into_one_photo_for_cloudflare(monkeypatch):
 def fake_cloudflare(monkeypatch, status, body):
     sent = {}
 
-    async def post(self, url, headers, data, files):
-        sent.update(url=url, data=data, files=files)
+    async def post(self, url, headers, files):
+        sent.update(url=url, files=files)
         return httpx.Response(status, json=body)
 
     monkeypatch.setattr(settings, "cloudflare_account_id", "acct")
@@ -1694,7 +1695,7 @@ def test_cloudflare_draws_when_configured(monkeypatch):
     big = (make_image_bytes(size=(900, 1200)), "image/jpeg")
     assert asyncio.run(Run("t", 1).draw("s", [big] * 6, "prompt")) == (b"img", "image/jpeg")
     assert "/accounts/acct/ai/run/@cf/" in sent["url"]
-    assert list(sent["files"]) == [f"input_image_{i}" for i in range(4)]
+    assert list(sent["files"]) == ["prompt", "width", "height", *(f"input_image_{i}" for i in range(4))]
     assert max(Image.open(io.BytesIO(sent["files"]["input_image_0"][1])).size) < 512
 
 
@@ -1716,8 +1717,8 @@ def ask_for_picture(api, monkeypatch, *replies, find=fake_find):
     queue, prompts = list(replies), []
     find(monkeypatch)
 
-    async def post(self, url, headers, data, files):
-        prompts.append(data["prompt"])
+    async def post(self, url, headers, files):
+        prompts.append(files["prompt"][1])
         status, body = queue.pop(0)
         return httpx.Response(status, json=body)
 
@@ -1933,6 +1934,104 @@ def test_the_gpu_wakes_while_the_outfits_are_being_chosen(api, monkeypatch):
     store.add_spend(settings.agent_daily_usd)   # no picture would be drawn today
     api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": WARDROBE})
     assert sent == []
+
+
+# --- What to buy -----------------------------------------------------------
+
+def to_buy(category, name, *goes_with, fabric="", look="flat"):
+    return {"category": category, "name": name, "fabric": fabric, "why": "Dressier.", "goes_with": list(goes_with), "look": look}
+
+
+def advise(api, monkeypatch, *pieces, pictures=(), brief=BRIEF, garments=WARDROBE, **more):
+    """The events for the page, the prompt, and what was asked of Cloudflare, which answers with these."""
+    prompts, queue, drawn = fake_ask(monkeypatch, ToBuyList.model_validate({"pieces": list(pieces)})), list(pictures), []
+
+    async def post(self, url, headers, files):
+        drawn.append((url, files))
+        status, body = queue.pop(0)
+        return httpx.Response(status, json=body)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    worn = [{"name": "One", "why": "", "item_ids": ["t", "b", "gone"], "missing": "leather boots"}]
+    res = api.post("/api/agent/suggest", json={"brief": brief, "garments": garments, "outfits": worn} | more)
+    assert res.status_code == 200
+    return events(res), prompts, drawn
+
+
+def real_picture():
+    return 200, {"result": {"image": base64.b64encode(make_image_bytes(size=(768, 1024))).decode()}}
+
+
+def test_advice_comes_in_words_first_then_a_drawing_of_each(api, monkeypatch):
+    monkeypatch.setattr(settings, "cloudflare_account_id", "acct")
+    monkeypatch.setattr(settings, "cloudflare_api_token", "tok")
+    monkeypatch.setattr(settings, "cloudflare_image_model", "@cf/the-sharp-one")
+    long = [garment("top-0001-abcdef", "top"), garment("top-0002-abcdef", "bottom")]   # a model sees them cut short
+    (said, first, second), [(stage, [prompt])], drawn = advise(
+        api, monkeypatch, to_buy("shoes", "black lace-up boots", "top-0001", "top-0009", look="a pair of boots."),
+        to_buy("accessory", "silver choker"), pictures=[real_picture(), real_picture()], garments=long,
+        said="goth pls", context="show muscles", note="No boots yet.")
+    assert said == {"type": "pieces", "pieces": [
+        {"name": "black lace-up boots", "why": "Dressier.", "goes_with": ["top-0001-abcdef"]},
+        {"name": "silver choker", "why": "Dressier.", "goes_with": []}]}
+    assert [(e["type"], e["piece"], e["mime"]) for e in (first, second)] == [("picture", 0, "image/jpeg"), ("picture", 1, "image/jpeg")]
+    assert max(Image.open(io.BytesIO(base64.b64decode(first["image"]))).size) == 800   # light enough to keep on a phone
+    assert stage == "suggest" and all(t in prompt for t in ("goth pls", "show muscles", "leather boots", "No boots yet.", "top-0002|"))
+    url, form = drawn[0]
+    assert url.endswith("/ai/run/" + settings.cloudflare_piece_model) and "klein" in url   # the sharp one lasts 4 a day
+    assert "a pair of boots" in form["prompt"][1] and "Nobody wears it" in form["prompt"][1]
+    assert all(name is None for name, _ in form.values())   # a multipart form, though nothing in it is a file
+
+
+def test_advice_is_new_to_them_and_not_what_they_or_the_style_rule_out(api, monkeypatch):
+    own = [garment("t", "top"), garment("b", "bottom"), garment("s", "shoes") | {"type": "ankle boots", "colour": "black", "fabric": "leather"}]
+    brief = BRIEF | {"rules": [{"kind": "avoid", "text": "neon colours", "sources": [0, 1]}], "refuses": ["wool"]}
+    [said], _, _ = advise(api, monkeypatch, to_buy("shoes", "black leather boots"), to_buy("outerwear", "wool overcoat"),
+                          to_buy("top", "neon mesh top"), to_buy("accessory", "silver choker", "t", "t", "x"),
+                          to_buy("accessory", "silver ring"), to_buy("outerwear", "long velvet coat"),
+                          to_buy("shoes", "platform sandals"), to_buy("bottom", "lace skirt"), brief=brief, garments=own)
+    assert [p["name"] for p in said["pieces"]] == ["silver choker", "long velvet coat", "platform sandals"]
+    assert said["pieces"][0]["goes_with"] == ["t"]
+
+
+@pytest.mark.parametrize("name, fabric, new", [
+    ("black silk cummerbund", "silk", False), ("black cummerbund", "satin", False),   # the one they own, near enough
+    ("burgundy silk cummerbund", "silk", True), ("black leather jacket", "leather", True),   # not their bomber
+    ("blue straight-leg jeans", "denim", True),   # theirs are skinny
+    ("navy overcoat", "wool blend", False)])   # refused, though its name does not say so
+def test_advice_looks_at_the_fabric_too(api, monkeypatch, name, fabric, new):
+    own = [garment("t", "top"), garment("c", "accessory") | {"type": "cummerbund", "colour": "black", "fabric": "satin"},
+           garment("o", "outerwear") | {"type": "bomber jacket", "colour": "black", "fabric": "nylon"},
+           garment("b", "bottom") | {"type": "jeans", "colour": "blue", "fabric": "denim", "detail": "skinny"}]
+    [said], _, _ = advise(api, monkeypatch, to_buy("outerwear", name, fabric=fabric), garments=own, brief=BRIEF | {"refuses": ["wool"]})
+    assert [p["name"] for p in said["pieces"]] == [name] * new
+
+
+@pytest.mark.parametrize("pictures, drawn", [
+    ([], []),                                                             # no keys
+    ([(429, {"errors": []})], []),                                        # used up: the others are not tried
+    ([FLAGGED, real_picture(), real_picture()], [1, 2])])                 # its filter refuses only that one
+def test_advice_does_without_a_drawing_it_cannot_get(api, monkeypatch, pictures, drawn):
+    knocks = fake_modal(monkeypatch)   # our own GPU is there, but costs money
+    if not pictures:
+        monkeypatch.setattr(settings, "cloudflare_api_token", "")
+    (said, *rest), _, sent = advise(api, monkeypatch, to_buy("shoes", "lace-up boots"), to_buy("accessory", "silver choker"),
+                                    to_buy("top", "lace blouse"), pictures=pictures)
+    assert len(said["pieces"]) == 3 and [e["piece"] for e in rest] == drawn
+    assert len(sent) == len(pictures) and knocks == []
+
+
+def test_advice_takes_any_note_and_keeps_the_prompt_short(api, monkeypatch):
+    refuses = ["w" * 40] * 8   # the longest a brief can name, and the note lists them all
+    note = f"You said no {', '.join(refuses)}, but nothing else you own goes with the rest. " * 2
+    worn = [{"name": "One", "why": "", "item_ids": ["t"] * 5000, "missing": ""}]
+    _, [(_, [prompt])], _ = advise(api, monkeypatch, note=note, outfits=worn)
+    assert note.strip() in prompt and prompt.count("(t)") == 1
+
+
+def test_advice_never_puts_unchecked_text_before_a_model(api, monkeypatch):
+    [said], prompts, _ = advise(api, monkeypatch, brief=BRIEF | {"error": "The AI is busy."})
+    assert said == {"type": "error", "message": "The AI is busy."} and prompts == []
 
 
 # --- Harness limits and tracing --------------------------------------------

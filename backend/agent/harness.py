@@ -59,9 +59,13 @@ def on_modal() -> bool:
     return bool(settings.modal_url and settings.modal_key and settings.modal_secret)
 
 
+def has_cloudflare() -> bool:
+    return bool(settings.cloudflare_account_id and settings.cloudflare_api_token)
+
+
 def on_cloudflare() -> bool:
     """Whether Cloudflare does. Without its keys Gemini does."""
-    return not on_modal() and bool(settings.cloudflare_account_id and settings.cloudflare_api_token)
+    return not on_modal() and has_cloudflare()
 
 
 def _modal() -> httpx.AsyncClient:
@@ -276,6 +280,13 @@ class Run:
                          "The image service refused this outfit, often because of a large logo. "
                          "Swap a piece and draw again.", 502)
 
+    async def sketch(self, stage: str, words: str) -> Photo | None:
+        """A picture from words alone. An extra, so only Cloudflare draws it, for free; without its keys, or when its
+        filter refuses, there is none."""
+        if not has_cloudflare():
+            return None
+        return await self._draw_cloudflare(stage, [], words, settings.cloudflare_piece_model)
+
     async def _draw_gemini(self, stage: str, images: list[Photo], prompt: str) -> Photo:
         model, started = settings.agent_image_model, time.monotonic()
         contents = [types.Part.from_bytes(data=d, mime_type=m) for d, m in images] + [prompt]
@@ -323,20 +334,21 @@ class Run:
         self._record(stage, model, float(res.headers.get("x-usd", 0)), started)
         return (res.content, "image/jpeg") if res.status_code == 200 else None
 
-    async def _draw_cloudflare(self, stage: str, images: list[Photo], prompt: str) -> Photo | None:
+    async def _draw_cloudflare(self, stage: str, images: list[Photo], prompt: str, model: str = "") -> Photo | None:
         """None when its filter refuses the picture."""
         self._admit()
-        model, started = settings.cloudflare_image_model, time.monotonic()
+        model, started = model or settings.cloudflare_image_model, time.monotonic()
         # At most 4 references, each under 512x512. Later items are still named in the prompt.
         files = {f"input_image_{i}": (f"{i}.jpg", *photos.shrink(d, 511))
                  for i, (d, _) in enumerate(images[:4])}
+        # Sent like files, because it only reads multipart forms and without a photo this would be none.
+        fields = {"prompt": (None, prompt), "width": (None, "768"), "height": (None, "1024")}
         try:
             async with httpx.AsyncClient(timeout=90) as http:
                 res = await http.post(
                     f"https://api.cloudflare.com/client/v4/accounts/{settings.cloudflare_account_id}/ai/run/{model}",
                     headers={"Authorization": f"Bearer {settings.cloudflare_api_token}"},
-                    data={"prompt": prompt, "width": "768", "height": "1024"},
-                    files=files,
+                    files=fields | files,
                 )
         except httpx.HTTPError as exc:
             log.warning("%s/%s model=%s failed: %s", self.name, stage, model, type(exc).__name__)

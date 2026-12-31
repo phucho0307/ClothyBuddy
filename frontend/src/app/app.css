@@ -154,6 +154,20 @@ summary { cursor: pointer; width: fit-content; padding-block: .3rem; }
 .outfit details { color: var(--dim); font-size: .92rem; }
 .outfit details p { margin-top: .4rem; }
 
+/* What to buy: a drawing beside the words. */
+.tobuy { gap: .3rem; transition: opacity .2s; }
+.looks.waiting + .tobuy { opacity: .35; }
+.tobuy > p { color: var(--dim); }
+.tobuy ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; width: 100%; margin-top: .9rem; }
+.tobuy li { display: flex; gap: 1rem; animation: rise .4s var(--ease) both; }
+.tobuy li > :is(.peek, .drawing) { flex: none; align-self: start; width: 7rem; min-height: 0; }
+.tobuy .drawing .frame { filter: none; }   /* nothing under it to dim */
+.tobuy h3 { font-size: 1rem; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+.tobuy h3::first-letter { text-transform: uppercase; }
+.tobuy li p { margin-top: .3rem; color: var(--dim); font-size: .92rem; }
+.tobuy .thumbs { align-items: center; gap: 4px; margin-top: .7rem; font-size: .8rem; }
+.tobuy .thumbs img { width: 2.1rem; border-radius: var(--r-sm); }
+
 /* One 3:4 picture. Without one, the real clothes share the space; the first takes what is left over. */
 .frame { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover; object-position: top; border-radius: var(--r-sm); background: var(--raised-2); }
 .collage { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr); gap: 3px; overflow: hidden; }
@@ -435,6 +449,7 @@ dialog form { display: grid; gap: .9rem; align-content: start; }
     margin-inline: -1.25rem; padding: 0 1.25rem .5rem; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: 1.25rem; overscroll-behavior-x: contain;
   }
   .looks > * { scroll-snap-align: start; }
+  .tobuy ul { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 40rem) {
   html { scroll-padding-bottom: 6rem; }
