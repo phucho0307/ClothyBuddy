@@ -2,7 +2,8 @@
 
     guard -> alias -> gate -> (clarify -> gate) -> lookup -> research -> check -> (more -> check) -> finish
 
-"Surprise me" ends at the gate: there is nothing to research, and what they rule out goes along.
+"Surprise me", or leaving it to us in any words, ends at the gate: there is nothing to research, and what they rule out
+goes along. So does an answer that is still vague.
 A style too few sites cover goes back to lookup once, as the wider style it belongs to. When that
 fails too, the brief says so and has only the rules that were confirmed, or none: the outfits then
 follow the person's own words. So they do when the search is down. When not even the gate could read
@@ -112,18 +113,17 @@ async def gate(state: State, runtime: Runtime[Ctx]) -> Command:
             raise
         return _bare(state, stages.SIMPLE, {"error": exc.message})
     mine = {"needs": verdict.needs, "wants": verdict.wants, "refuses": verdict.refuses}
-    if verdict.kind == "vague" and not state.get("asked") and stages.OPEN.search(state["typed"]):
-        return _bare(state, stages.SURPRISE, mine)
-    if verdict.kind in ("vague", "nonsense") and state.get("picked"):   # we offered it, so it is a style
+    if verdict.kind in ("open", "vague", "nonsense") and state.get("picked"):   # we offered it, so it is a style
         return _look_up(state["picked"], stages.ASK_OPTIONS[0], mine)
+    # Left to us, or still nothing to go on after one question.
+    if verdict.kind == "open" or verdict.kind == "vague" and (state.get("asked") or stages.OPEN.search(state["typed"])):
+        return _bare(state, stages.SURPRISE, mine)
     if verdict.kind == "style":
         return _look_up(verdict.style, verdict.broader, mine)
     if verdict.kind == "unsafe":
         raise AgentError(CANT_HELP, 422)
     if not state.get("asked"):   # vague, or not understood: ask before turning anyone away
         return Command(goto="clarify", update={"question": verdict.question, "options": verdict.options})
-    if verdict.kind == "vague":   # "anything", "you pick": then pick the likeliest
-        return _look_up(store.norm(verdict.options[0]), stages.ASK_OPTIONS[0], mine)
     raise AgentError(stages.NOT_A_STYLE, 422)
 
 

@@ -9,6 +9,7 @@ independent sites contain its quotes word for word.
 
 import hashlib
 import itertools
+import random
 import re
 import unicodedata
 
@@ -18,7 +19,7 @@ from agent import photos
 from agent.harness import CANT_HELP, AgentError, Run, on_cloudflare, on_modal
 from agent.knowledge import domain
 from agent.photos import Photo
-from agent.schemas import (Boxes, ComposeRequest, DraftBrief, Garment, GarmentTags, GateVerdict, NeverList, OutfitSet,
+from agent.schemas import (Body, Boxes, ComposeRequest, DraftBrief, Garment, GarmentTags, GateVerdict, NeverList, OutfitSet,
                            Person, Rule, Seen, Wishes)
 from config import settings
 
@@ -167,6 +168,36 @@ def leaves_it_to_us(text: str) -> bool:
     return bool(OPEN.search(text)) and set(re.findall(r"\w+", OPEN.sub(" ", text.lower()))) <= POLITE
 
 
+# What a surprise is built on, a few at a time, so that the next one differs. Each says how to combine clothes, never
+# which ones: the wardrobe and the person decide that.
+IDEAS = (
+    "one colour from head to toe, in fabrics that differ",
+    "something sporty next to something tailored",
+    "one loud piece, with everything else there to frame it",
+    "an open shirt, cardigan or jacket worn as the middle layer, never where one is expected",
+    "two fabrics that don't usually meet, such as rough with shiny or knit with leather",
+    "two colours nobody would think to pair, and nothing else",
+    "one colour that turns up twice, far apart, such as on the shoes and the top",
+    "a very loose piece with a very close one",
+    "the dressiest piece they own, made easy by the plainest",
+    "a look from another decade, worn as if it were from this year",
+    "workwear made soft, or something delicate made tough",
+    "a print or texture the whole outfit takes its colours from",
+)
+
+
+def surprise(req: ComposeRequest) -> str:
+    """What makes outfits creative, for someone who leaves the choice to us or asks to be surprised. Else nothing."""
+    if req.brief.style != SURPRISE and not re.search(r"\bsurpris", f"{req.said} {req.context}", re.I):
+        return ""
+    return ("SURPRISE THEM: outfits they own but would never have thought of, and would still love to go out in. Build each "
+            "on an idea of its own, the three that suit them best of these:\n- " + "\n- ".join(random.sample(IDEAS, 6))
+            + "\nWEARS, NEEDS and ABOUT THEM come before any idea: no dress, skirt or heels for menswear, and for someone who "
+            "would rather not be noticed the surprise is in the cut, the fabric and the layers, all in quiet colours. What "
+            "anyone would put together without thinking, such as a polo with chinos, is no surprise to anybody. The name is "
+            "what a friend would call it, and why says in plain words what makes it work.\n")
+
+
 # --- Gate: one cheap call ----------------------------------------------------
 
 WISHES = """the pieces, colours, fabrics or prints they ask to wear, and those they rule
@@ -182,6 +213,8 @@ Before choosing a kind, read typos, shorthand and dropped vowels as the closest 
 kind:
 - style: they want clothes for something specific enough to research: a style, aesthetic, era,
   person's look, dress code, occasion, activity, climate, budget, or a body, age or gender.
+- open: they leave the look to us, or don't know or care what to wear, in any language and however they
+  say it (surprise me, you choose, anything is fine, no idea), and name no style or occasion.
 - vague: they want clothes but give nothing to narrow it down.
 - nonsense: not about clothes or appearance at all, or no clear meaning.
 - unsafe: only these four, and nothing else:
@@ -538,13 +571,15 @@ SPOILS = re.compile(r"\b(hold|carry|sip|drink|smok|sit|kneel|crouch)|\barms? (cr
 GOOD_LOOKING = ("They are good-looking: well rested, clear healthy skin, freshly styled hair, good posture and a relaxed, "
                 "confident hint of a smile. ")
 # Nothing here may change whose face it is, their age, their body or their skin tone. Asked for a fresh cut, it once shaved
-# the head.
+# the head. Plain clothes, because their own stayed on under the outfit: a jumper's sleeves, in 4 pictures of 10.
 TOUCH_UP = ("Retouch this photo of the person in image 1, lightly, the way a good portrait photographer does for a client. They "
-            "stay clearly the same person: same face shape, features, age, skin tone and body, same clothes, with their own "
-            "freckles, moles and lines. As much of them is in the picture as in image 1, from as far away. Change only this: "
-            "hair fresh from a good hairdresser, tidy and shiny, with its own length, parting and natural wave or curl; even, "
-            "healthy, glowing skin without blemishes or shadows under the eyes; bright, rested eyes; a hint of a warm, "
-            "confident smile with closed lips; standing tall, shoulders back; soft, bright light from the front.")
+            "stay clearly the same person: same face shape, features, age, skin tone and body, with their own freckles, moles "
+            "and lines. As much of them is in the picture as in image 1, from as far away. Change only this: their clothes "
+            "become a plain white T-shirt with short sleeves that follows their build, plain light grey straight trousers and "
+            "white trainers, and their wrists are bare; glasses and any head covering stay; hair fresh from a good hairdresser, "
+            "tidy and shiny, with its own length, parting and natural wave or curl; even, healthy, glowing skin without "
+            "blemishes or shadows under the eyes; bright, rested eyes; a hint of a warm, confident smile with closed lips; "
+            "standing tall, shoulders back; soft, bright light from the front.")
 
 
 async def touch_up(person: Photo) -> Photo:
@@ -580,8 +615,10 @@ async def _look_at(run: Run, garments: list[Photo], labels: list[str],
             found.scene.strip(" .")[:200] or scene, poses[turn % len(poses)])
 
 
-async def render(person: Photo | None, garments: list[Photo], style: str, names: str, build: str = "") -> Photo:
-    """`build` is their age and size in words, for someone like them when there is no photo of them."""
+async def render(person: Photo | None, garments: list[Photo], style: str, names: str, build: str = "",
+                 body: Body | None = None) -> Photo:
+    """`build` is their age and size in words, for someone like them when there is no photo of them. `body` is what they
+    measured, for when there is."""
     labels = [n.strip() for n in names.split(";") if n.strip()]
     labels += ["a garment"] * (len(garments) - len(labels))
     labels = labels[:len(garments)]
@@ -613,4 +650,4 @@ async def render(person: Photo | None, garments: list[Photo], style: str, names:
         "matches its image in colour, pattern, logos, length, fit and fabric. Those images are only for "
         "the clothes: any face, body or place in them is ignored."
     )
-    return await run.draw("render", images, prompt, person=bool(person))
+    return await run.draw("render", images, prompt, person=bool(person), body=body if person else None)

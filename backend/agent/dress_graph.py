@@ -291,7 +291,8 @@ async def fit(state: State) -> State:
               + stages.about(req, [p for p in req.never if p in req.brief.refuses])
               + listed("MUST WEAR IN EVERY OUTFIT, ABOVE ALL ELSE", [g for g in trimmed if g.id in must])
               + listed("RULED OUT, BUT NO OUTFIT IS POSSIBLE WITHOUT ONE, SO USE IT", forced) + "\n"
-              f"BRIEF: {req.brief.style}\n{req.brief.summary}\n{rules}\n\n"
+              f"BRIEF: {'an ordinary day out' if req.brief.style == stages.SURPRISE else req.brief.style}\n"
+              f"{req.brief.summary}\n{rules}\n{stages.surprise(req)}\n"
               f"GARMENTS {stages.GARMENTS}\n{wardrobe}")
     return {"req": req, "prompt": prompt, "notes": notes, "owned": owned, "hides": hides,
             "unowned": [p for p in req.brief.wants if _names([p]) and not any(_named(g, _names([p]), fit=True) for g in owned)],

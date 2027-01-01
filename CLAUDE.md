@@ -36,7 +36,7 @@ npm test
 
 `backend/agent/`:
 
-- `style_graph.py`: LangGraph that researches a style. Junk guard, gate (style / vague / nonsense / unsafe), one question via `interrupt`, then search, store, retrieve, check, one follow-up search, and once the same for a wider style. "Surprise me" skips all that.
+- `style_graph.py`: LangGraph that researches a style. Junk guard, gate (style / open / vague / nonsense / unsafe), one question via `interrupt`, then search, store, retrieve, check, one follow-up search, and once the same for a wider style. "Surprise me", or leaving it to us in any language, skips all that: `stages.surprise` gives the outfits ideas instead.
 - `dress_graph.py`: LangGraph that builds outfits. Read the words added under the brief, filter the wardrobe (code takes out what the person refuses or never wears, and what a small model says would hide the part they want to show), compose, check (code adds the closest trousers or shoes a model left out; a model also checks the person's needs, which outrank the brief), one repair, score. `must_wear` is in every outfit; `note` says why they aren't quite what was asked. No checkpointer.
 - `plan.py`: a week of events (work 9–5, leg day...) and the wardrobe in, one outfit per event out, in one call. Code checks that tops and bottoms aren't worn two days running, and dresses what the model left out.
 - `suggest.py`: up to 3 pieces worth buying, once the outfits are on screen. One call, checked by code, then each drawn from words. When it fails, nothing is said.
@@ -44,7 +44,7 @@ npm test
 - `knowledge.py`: chunking, embeddings and retrieval over public pages (sqlite-vec). `store.py`: SQLite for briefs, aliases, rule feedback, daily spend and content-free traces. `schemas.py`: typed contracts.
 - `harness.py`: `Run`, which wraps every model, embedding, search and picture call.
 
-`backend/modal_app.py`: the drawing server that runs on Modal, apart from the app. It also cuts the person out of their photo, and puts right the big head and short legs of a phone held too close (`straighten`). A change there needs a deploy; a new model in `copy_models`, a `modal run` first.
+`backend/modal_app.py`: the drawing server that runs on Modal, apart from the app. It also cuts the person out of their photo, and puts right the big head and short legs of a phone held too close (`straighten`), and brings the body to what the person measured (`to_size`). A change there needs a deploy; a new model in `copy_models`, a `modal run` first.
 
 `backend/routers/agent.py`: HTTP. `/brief`, `/answer` and `/suggest` stream newline-delimited JSON; the rest are plain JSON.
 

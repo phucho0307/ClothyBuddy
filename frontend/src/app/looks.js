@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { build } from './about.js'
+import { build, measured } from './about.js'
 import { drawLook, touchUp } from './client.js'
 import { toStored } from './images.js'
 import { change } from './store.js'
@@ -27,7 +27,7 @@ export const pictureOf = (look) => (look.mine || asMade(look)) && look.image || 
 
 // People are drawn from a touched-up copy of their photo, made once and kept beside it as `best`. Drawings that start
 // together wait for the same one. When it can't be made, the photo itself does.
-const TOUCH = 2   // raised when the server touches photos up in another way, so older copies are made again
+const TOUCH = 3   // raised when the server touches photos up in another way, so older copies are made again
 let last = {}     // the photo last touched up, and its copy
 const atTheirBest = (person) => {
   if (!person || person.touch === TOUCH) return person?.best
@@ -59,7 +59,7 @@ export function useDrawing(person, garments, about) {
     try {
       const photo = await atTheirBest(now.current.person)
       const { garments, about } = now.current
-      const image = await toStored(await drawLook(photo, garments, look.item_ids, scene, build(about)))
+      const image = await toStored(await drawLook(photo, garments, look.item_ids, scene, build(about), measured(about)))
       await keep({ image, made: look.item_ids, ...(!asMade(look) && { why: '', missing: '' }) })
       set(look.id, {})
     } catch (e) {

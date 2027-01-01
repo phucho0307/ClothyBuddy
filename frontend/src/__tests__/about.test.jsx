@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import App from '../app/App.jsx'
 import * as store from '../app/store.js'
-import { build, optionsOf, QUESTIONS, said, told } from '../app/about.js'
+import { build, measured, optionsOf, QUESTIONS, said, told } from '../app/about.js'
 import { BRIEF, garment, image, lookUp, reply, routes, stream } from './helpers.js'
 
 // jsdom has no canvas, so photos pass through untouched.
@@ -61,6 +61,10 @@ describe('Questions on first launch', () => {
     await title('What’s your size?')
     fireEvent.change(screen.getByLabelText('Height'), { target: { value: '165' } })
     await press(user, 'M')
+    await press(user, 'Next')
+    await title('Got a tape measure?')
+    fireEvent.change(screen.getByLabelText('Waist'), { target: { value: '76' } })
+    expect(screen.getByText('76 cm / 30″')).toBeInTheDocument()
     await press(user, 'Done')
 
     await waitFor(() => expect(sent.never).toEqual({ text: 'áo hồng, cổ lọ' }))
@@ -69,12 +73,12 @@ describe('Questions on first launch', () => {
     await waitFor(() => expect(sent.suggest).toBeTruthy())
     const about = 'Work: Office.\nPeople at their work wear Suits.\nPersonality: private, would rather not be noticed.\n'
       + 'Likes to play down: Belly.\nWeather where they live: Hot all year.\n'
-      + 'Age: 25–34.\nHeight: 165 cm.\nClothes size: M.'
+      + 'Age: 25–34.\nHeight: 165 cm.\nClothes size: M.\nWaist 76 cm.'
     const never = ['leather', 'big logos', 'pink', 'turtlenecks']
     expect(sent.outfits).toMatchObject({ about, never, wear: 'both' })
     expect(sent.suggest).toMatchObject({ about, never })
     expect(sent.brief).toEqual({ style: 'goth', wear: 'both' })
-    await waitFor(() => expect(sent.render?.get('build')).toBe('25–34 years old, 165 cm tall, size M'))
+    await waitFor(() => expect(sent.render?.get('build')).toBe('25–34 years old, 165 cm tall, size M, waist 76 cm'))
 
     unmount()
     render(<App />)
@@ -278,6 +282,18 @@ describe('What they told, in the wardrobe', () => {
     await waitFor(() => expect(sent.render).toBeTruthy())
     expect(sent.render.has('person')).toBe(true)
     expect(sent.render.has('build')).toBe(false)
+    expect(sent.render.has('body')).toBe(false)
+  })
+
+  it('draws them from their photo with what they measured', async () => {
+    await store.put('kv', { id: 'about', done: true, height: 172, waist: 80, weight: 65 })
+    await store.put('kv', { id: 'person', image })
+    const user = userEvent.setup()
+    render(<App />)
+    await lookUp(user)
+    await waitFor(() => expect(sent.render).toBeTruthy())
+    expect(JSON.parse(sent.render.get('body'))).toEqual({ height: 172, waist: 80 })
+    expect(sent.render.has('build')).toBe(false)
   })
 })
 
@@ -290,7 +306,8 @@ describe('What the server gets', () => {
     expect(about.length).toBeLessThanOrEqual(600)
     expect(never.length).toBeLessThanOrEqual(80)
     expect(Math.max(...never.map(n => n.length))).toBeLessThanOrEqual(40)
-    expect(build(EVERYTHING).length).toBeLessThanOrEqual(80)
+    expect(build(EVERYTHING).length).toBeLessThanOrEqual(120)
+    expect(JSON.stringify(measured(EVERYTHING)).length).toBeLessThanOrEqual(120)
     expect(told({ neverToo: 'a,'.repeat(100) }).never).toEqual(['a'])
     expect(told({ neverToo: Array.from({ length: 99 }, (_, i) => i).join() }).never.length).toBeLessThanOrEqual(80)
   })
@@ -299,6 +316,8 @@ describe('What the server gets', () => {
     expect(told({})).toEqual({ about: '', never: [] })
     expect(told({ work: '', show: [], never: [], neverToo: '', read: { text: 'pink', names: ['pink'] } })).toEqual({ about: '', never: [] })
     expect(build({})).toBe('')
+    expect(measured({ waist: 80 })).toBeNull()   // a photo has no scale without a height
+    expect(measured({ height: 172 })).toBeNull()
     QUESTIONS.forEach(q => expect(said(q, { work: '', show: [] })).toBe(''))
   })
 

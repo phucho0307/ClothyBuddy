@@ -66,3 +66,66 @@ def test_it_is_put_right_once_not_again_in_every_picture(server):
     top, chin, hips, feet, *_ = parts(once)
     again, where = someone(chin - top, feet - hips)
     assert once is not page and server.straighten(again, where, SURE, 100, 450 + chin - top + feet - hips) is again
+
+
+SKIN = (150, 105, 80)
+
+
+def prepared(waist, legs=520, hips=150):
+    """Someone as their prepared photo shows them: a white T-shirt, grey trousers, bare arms close to the body."""
+    page = Image.new("RGB", (600, 1300), (225, 225, 225))
+    draw, x, chin, hip = ImageDraw.Draw(page), 300, 260, 620
+    feet = hip + legs
+    draw.rectangle((x - 45, 100, x + 45, chin), fill=SKIN)
+    draw.rectangle((x - 125, chin, x + 125, 400), fill="white")          # with the sleeves
+    for side in (-1, 1):
+        inner = side * waist / 2
+        left, right = sorted((x + inner, x + inner + side * 38))
+        draw.rectangle((left, 400, right, 660), fill=SKIN)
+    draw.rectangle((x - waist / 2, 400, x + waist / 2, 600), fill="white")
+    draw.rectangle((x - hips / 2, 600, x + hips / 2, feet), fill=(170, 170, 170))
+    at = {0: 200, 1: 180, 2: 180, 3: 180, 4: 180, 5: 300, 6: 300, 11: hip, 12: hip, 15: feet - 40, 16: feet - 40}
+    return page, [(x, at.get(i, 500)) for i in range(17)]
+
+
+def wide(page, y, colour):
+    near = lambda p: max(abs(a - b) for a, b in zip(p, colour)) < 25
+    return sum(near(page.getpixel((x, y))) for x in range(page.width))
+
+
+WHITE = (255, 255, 255)
+
+
+@pytest.mark.parametrize("waist_cm, wider", [(70, .85), (88, None), (99, 1.1), (150, 1)])   # most, same, some, a mistake
+def test_a_waist_is_drawn_as_wide_as_it_was_measured(server, waist_cm, wider):
+    page, joints = prepared(waist=216)   # 1040 px for 172 cm and hair: 36 cm of shirt, so a waist of 88
+    drawn = server.to_size(page, joints, SURE, {"height": 172, "waist": waist_cm})
+    if wider in (None, 1):
+        assert drawn is page
+        return
+    assert wide(drawn, 520, WHITE) / 216 == pytest.approx(wider, abs=.03)
+    assert wide(drawn, 520, SKIN) == pytest.approx(76, abs=4)      # the arms only move along
+    assert wide(drawn, 200, SKIN) == pytest.approx(91, abs=3)      # the head stays
+    assert drawn.size == page.size
+
+
+@pytest.mark.parametrize("inseam, longer", [(68, .9), (78, 1.07), (100, 1.15)])
+def test_legs_are_as_long_as_they_were_measured_for_the_height(server, inseam, longer):
+    page, joints = prepared(waist=216, legs=420)
+    drawn = server.to_size(page, joints, SURE, {"height": 172, "inseam": inseam})
+    trousers = lambda of: sum(max(of.getpixel((300, y))) < 180 and min(of.getpixel((300, y))) > 160 for y in range(of.height))
+    assert trousers(drawn) / trousers(page) == pytest.approx(longer, abs=.02)
+    assert wide(drawn, 200, SKIN) == pytest.approx(91, abs=3)
+
+
+@pytest.mark.parametrize("body, sure", [({"waist": 70}, SURE), ({"height": 172}, SURE), ({"height": 172, "waist": 70}, SURE[:15] + [-2.0] * 2)])
+def test_without_enough_to_go_on_nobody_is_reshaped(server, body, sure):
+    page, joints = prepared(waist=216)
+    assert server.to_size(page, joints, sure, body) is page
+
+
+def test_their_own_clothes_are_not_taken_for_the_plain_ones(server):
+    """Their prepared photo could not be made: in a dark jumper nothing says where the waist is."""
+    page, joints = prepared(waist=216)
+    ImageDraw.Draw(page).rectangle((150, 260, 450, 600), fill="navy")
+    assert server.to_size(page, joints, SURE, {"height": 172, "waist": 70}) is page

@@ -289,6 +289,7 @@ export default function WardrobeView({ garments, person, wear, about, reload, te
               Add full-body photo
             </FileButton>
           )}
+          {!person && <p>Head to toe, standing straight, phone at waist height. Too close gives you a big head.</p>}
           {person && (
             <div className="actions">
               <FileButton accept="image/*" onFiles={([f]) => setPerson(f)}>Change</FileButton>

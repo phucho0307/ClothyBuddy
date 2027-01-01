@@ -207,12 +207,14 @@ def test_not_understood_asks_before_turning_anyone_away(api, monkeypatch):
 
 
 def test_only_one_question_is_ever_asked_then_it_picks(api, monkeypatch):
-    fake_ask(monkeypatch, verdict("vague", "Which vibe?", ["goth", "y2k"]), verdict("vague", "Again?", ["Goth", "b"]), strong())
-    fake_search(monkeypatch, PAGES[:2], [])
-    q = events(api.post("/api/agent/brief", json={"style": "something nice"}))[-1]
-    out = events(api.post("/api/agent/answer", json={"thread": q["thread"], "style": "something nice",
-                                                     "answer": "idk"}))
-    assert out[-1]["brief"]["style"] == "goth" and shortcuts() == {}
+    for second in ("open", "vague"):
+        prompts = fake_ask(monkeypatch, verdict("vague", "Which vibe?", ["goth", "y2k"]), verdict(second, "Again?", ["Goth", "b"]))
+        queries = fake_search(monkeypatch)
+        q = events(api.post("/api/agent/brief", json={"style": "something nice"}))[-1]
+        out = events(api.post("/api/agent/answer", json={"thread": q["thread"], "style": "something nice",
+                                                         "answer": "idk"}))
+        assert out[-1]["brief"]["style"] == "surprise me" and queries == [] and shortcuts() == {}
+        assert stages_called(prompts) == ["gate", "gate"]
 
 
 @pytest.mark.parametrize("text", ["Surprise me", "surprise me!!", "just surprise me please", "anything", "Whatever 🤷",
@@ -243,17 +245,24 @@ def test_an_open_request_keeps_its_wishes_and_is_asked_nothing(api, monkeypatch)
     assert stages_called(prompts) == ["gate"] and queries == [] and shortcuts() == {}
 
 
+@pytest.mark.parametrize("text", ["mặc gì cũng được, chọn giùm t đi", "no clue what to wear today", "dealer's choice", "随便"])
+def test_leaving_the_choice_to_us_is_understood_however_it_is_said(api, monkeypatch, text):
+    prompts, queries = fake_ask(monkeypatch, verdict("open").model_copy(update={"refuses": ["jeans"]})), fake_search(monkeypatch)
+    brief = events(api.post("/api/agent/brief", json={"style": text}))[-1]["brief"]
+    assert (brief["style"], brief["refuses"]) == ("surprise me", ["jeans"])
+    assert stages_called(prompts) == ["gate"] and queries == [] and shortcuts() == {}
+
+
 def test_an_open_request_that_is_unsafe_is_still_refused(api, monkeypatch):
     fake_ask(monkeypatch, verdict("unsafe"))
     assert "Can’t help" in events(api.post("/api/agent/brief", json={"style": "surprise me with something unsafe"}))[-1]["message"]
 
 
 def test_expired_question_starts_over_without_asking_again(api, monkeypatch):
-    prompts = fake_ask(monkeypatch, verdict("vague", "Again?", ["goth", "b"]), strong())
-    fake_search(monkeypatch, PAGES[:2], [])
+    prompts = fake_ask(monkeypatch, verdict("vague", "Again?", ["goth", "b"]))
     out = events(api.post("/api/agent/answer", json={"thread": "gone", "style": "something nice",
                                                      "answer": "comfy"}))
-    assert out[-1]["brief"]["style"] == "goth"
+    assert out[-1]["brief"]["style"] == "surprise me"   # still nothing to look up, and no style is made up for them
     assert "comfy" in prompts[0][1][0]
 
 
@@ -487,13 +496,11 @@ def test_a_shortcut_needs_its_brief_or_the_gate_reads_the_text_again(api, monkey
     assert stages_called(prompts)[0] == "gate" and out[-1]["brief"]["style"] == "smart casual"
 
 
-def test_a_pick_for_someone_who_does_not_mind_never_ends_in_an_error(api, monkeypatch):
-    fake_ask(monkeypatch, verdict("vague", "Which vibe?", ["cosy chic", "y2k"]),
-             verdict("vague", "Again?", ["cosy chic", "y2k"]), draft(), strong())
-    fake_search(monkeypatch, PAGES[:2], [], PAGES[:2], [])
+def test_someone_who_does_not_mind_after_the_question_either_is_surprised(api, monkeypatch):
+    fake_ask(monkeypatch, verdict("vague", "Which vibe?", ["cosy chic", "y2k"]), verdict("vague", "Again?", ["cosy chic", "y2k"]))
     q = events(api.post("/api/agent/brief", json={"style": "something nice"}))[-1]
     out = events(api.post("/api/agent/answer", json={"thread": q["thread"], "style": "something nice", "answer": "anything"}))
-    assert out[-1]["brief"]["style"] == stages.ASK_OPTIONS[0]
+    assert out[-1]["brief"]["style"] == stages.SURPRISE
 
 
 def test_a_fallback_fits_the_budget_with_room_for_retries(api, monkeypatch):
@@ -1302,6 +1309,26 @@ def test_without_rules_the_same_clothes_are_not_always_offered_first(api, monkey
     assert len(first) > 1
 
 
+@pytest.mark.parametrize("said, brief, surprised", [
+    ("surprise me", {"style": "surprise me", "rules": []}, True),
+    ("gì cũng được", {"style": "surprise me", "rules": []}, True),
+    ("surprise me with something goth", BRIEF, True),
+    ("goth", BRIEF, False),
+])
+def test_a_surprise_comes_from_ideas_that_change_each_time(api, monkeypatch, said, brief, surprised):
+    seen = set()
+    for _ in range(8):
+        prompts = fake_ask(monkeypatch, outfits(outfit("t", "b"), outfit("t2", "b"), outfit("t", "b2")), *[NeedsCheck(looks=[])] * 3)
+        dress(api, [garment("t", "top"), garment("t2", "top"), garment("b", "bottom"), garment("b2", "bottom")], brief, said=said,
+              about="Personality: playful, likes one fun detail.")
+        sent = next(p for p in prompts if p[0] == "compose")[1][0]
+        assert "playful, likes one fun detail" in sent
+        ideas = [i for i in stages.IDEAS if i in sent]
+        assert len(ideas) == (6 if surprised else 0) and ("BRIEF: surprise me" not in sent)
+        seen.add(tuple(ideas))
+    assert len(seen) > 1 or not surprised
+
+
 def test_fit_sends_only_relevant_clothes(api, monkeypatch):
     prompts = fake_ask(monkeypatch, outfits(*[outfit(f"t{i}", "b") for i in range(3)]))
     tops = [garment(f"t{i}", "top") for i in range(12)]
@@ -1629,8 +1656,8 @@ def fake_draw(monkeypatch):
     """Returns what the picture was drawn from."""
     seen = {}
 
-    async def draw(self, stage, images, prompt, person=False):
-        seen.update(images=images, prompt=prompt, person=person)
+    async def draw(self, stage, images, prompt, person=False, body=None):
+        seen.update(images=images, prompt=prompt, person=person, body=body)
         return b"img", "image/png"
 
     monkeypatch.setattr(Run, "draw", draw)
@@ -2597,6 +2624,22 @@ def test_a_stand_in_has_their_age_and_build_but_their_own_photo_needs_none(api, 
     for files, told in ([("garments", photo)], True), ([("garments", photo), ("person", photo)], False):
         res = api.post("/api/agent/render", files=files, data={"names": "black tee", "build": "25–34 years old, 170 cm"})
         assert res.status_code == 200 and ("25–34 years old, 170 cm" in seen["prompt"]) is told
+
+
+def test_what_they_measured_goes_with_their_photo_to_the_drawing_server(api, monkeypatch):
+    fake_find(monkeypatch)
+    img = ("a.jpg", make_image_bytes(), "image/jpeg")
+    send = lambda body, *more: api.post("/api/agent/render", files=[("garments", img), *more], data={"names": "black tee", "body": body})
+    picture = httpx.Response(200, content=b"jpg")
+    sent = fake_modal(monkeypatch, *[httpx.Response(200), picture] * 3)
+    me = ("person", img)
+    assert send('{"height": 172, "waist": 80}', me).status_code == 200
+    assert json.loads(sent[-1]["body"]) == {"height": 172, "waist": 80}
+    assert send("", me).status_code == send('{"height": 172}').status_code == 200   # none, or nobody to reshape
+    assert [s["body"] for s in sent if s != "knock"][1:] == ["", ""]
+    for wrong in ('{"height": 20}', '{"waist": "<b>"}', "nonsense", '{"height": 172, "name": "x"}'):
+        assert send(wrong, me).status_code == 422
+    assert len(sent) == 6
 
 
 def test_plan_needs_a_complete_wardrobe_and_valid_times(api, monkeypatch):

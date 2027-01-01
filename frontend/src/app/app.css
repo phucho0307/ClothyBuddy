@@ -331,6 +331,7 @@ main:not([hidden]):has(.selectbar) ~ [role=status] .notice { margin-bottom: 4.5r
 .device { margin-top: 4rem; padding: 1.75rem; border-radius: var(--r-lg); background: var(--raised); border: 1px solid var(--line); }
 .device .promise { margin-top: .5rem; }
 .me { display: flex; flex-wrap: wrap; gap: 1.25rem; align-items: flex-end; }
+.me > p { flex: 1 1 10rem; max-width: 20rem; color: var(--dim); font-size: .92rem; }
 .me .peek { width: 8rem; border-radius: var(--r-sm); box-shadow: 0 10px 30px -12px #000, inset 0 0 0 1px rgb(255 255 255 / .08); }
 .me .peek img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; }
 .slot { flex-direction: column; width: 8rem; aspect-ratio: 3 / 4; padding: 1rem; border-style: dashed; border-color: var(--line-strong); color: var(--dim); font-size: .85rem; text-align: center; line-height: 1.3; }

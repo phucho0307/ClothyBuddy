@@ -147,6 +147,17 @@ describe('clothes every outfit has to include', () => {
 
 const DOWN = 'The AI is busy.', SIMPLE = `${DOWN} Until then, here are simple picks without AI.`
 
+it('lets someone who would rather not choose be surprised', async () => {
+  routes.brief = () => stream({ type: 'question', thread: 'q', question: 'Which vibe?', options: ['goth', 'y2k'] })
+  routes.answer = () => stream({ type: 'brief', brief: { ...BRIEF, style: 'surprise me', rules: [], palette: [] } })
+  render(<App />)
+  await lookUp(user)
+  await press('Surprise me')
+  await screen.findByAltText('Night walk')
+  expect(JSON.parse(sent('/answer')[0]).answer).toBe('Surprise me')
+  expect(asked()[0].said).toBe('goth. Surprise me')
+})
+
 describe('the reason', () => {
   const WHY = 'You said no jeans, but nothing else you own completes an outfit.'
 

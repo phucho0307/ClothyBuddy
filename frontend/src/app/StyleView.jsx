@@ -233,7 +233,7 @@ export default function StyleView({ garments, looks, person, wear, about, opened
           <section className="question">
             <h2>{question.question}</h2>
             <div className="tags">
-              {question.options.map(o => <button key={o} onClick={() => answer(o)}>{o}</button>)}
+              {[...new Set([...question.options, 'Surprise me'])].map(o => <button key={o} onClick={() => answer(o)}>{o}</button>)}
             </div>
             <form className="ask" onSubmit={e => { e.preventDefault(); if (reply.trim()) answer(reply) }}>
               <Grow aria-label="Your answer" placeholder="Or type your own" value={reply} maxLength={80}

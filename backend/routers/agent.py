@@ -7,6 +7,7 @@ import logging
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
@@ -14,7 +15,7 @@ from agent import dress_graph, harness, plan, stages, store, style_graph, sugges
 from agent.harness import AgentError
 from agent.photos import Photo
 from agent.schemas import (
-    AnswerRequest, BriefRequest, ComposeRequest, Dressed, FeedbackRequest, GarmentTags, NeverRequest, Planned,
+    AnswerRequest, Body, BriefRequest, ComposeRequest, Dressed, FeedbackRequest, GarmentTags, NeverRequest, Planned,
     PlanRequest, SuggestRequest,
 )
 
@@ -153,13 +154,17 @@ async def portrait(request: Request, person: UploadFile = File(...)):
 @limiter.limit("60/hour;150/day")
 async def render(request: Request, garments: list[UploadFile] = File(...), person: UploadFile | None = File(None),
                  style: str = Form("", max_length=300), names: str = Form("", max_length=1200),
-                 build: str = Form("", max_length=80)):
+                 build: str = Form("", max_length=120), body: str = Form("", max_length=120)):
     if len(garments) > stages.MAX_PIECES:
         raise HTTPException(400, f"Pick at most {stages.MAX_PIECES} garments.")
+    try:
+        measured = Body.model_validate_json(body) if body else None
+    except ValidationError:
+        raise HTTPException(422, "Check your measurements.")
     person_img = await _read(person, "Your photo") if person else None
     items = [await _read(g, "Garment photo") for g in garments]
     try:
-        data, mime = await stages.render(person_img, items, style, names, build)
+        data, mime = await stages.render(person_img, items, style, names, build, measured)
     except AgentError as exc:
         raise HTTPException(exc.status, exc.message)
     return {"image": base64.b64encode(data).decode(), "mime": mime}

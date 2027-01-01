@@ -49,7 +49,7 @@ gates = st.one_of(
                      said("style", "whimsygoth", broader="goth"), said("style", "goth", broader="goth"),
                      said("vague", question="Which?", options=["goth", "y2k"])]),
     st.sampled_from([said("vague", question="Which?", options=["goth", "y2k"]), said("style", "goth")]),
-    st.builds(said, st.sampled_from(["style", "vague", "nonsense", "unsafe"]), st.sampled_from(["", "goth", "x"]),
+    st.builds(said, st.sampled_from(["style", "open", "vague", "nonsense", "unsafe"]), st.sampled_from(["", "goth", "x"]),
               st.sampled_from(["", "tall"]), st.sampled_from(["", "Which?"]),
               st.lists(st.sampled_from(["", "goth", "y2k"]), max_size=4), st.sampled_from(["", "goth", "x"])))
 nearly = strong(3).model_copy(update={"follow_up_query": "more"})   # enough to show, asks for a second round
@@ -130,8 +130,8 @@ def test_style_loop_always_ends_well(data):
         elif any(unread):   # nobody checked what they typed, so none of it goes any further
             assert ends[0]["brief"] == {**ends[0]["brief"], "style": stages.SIMPLE, "error": BUSY.message, "summary": "",
                                         "rules": [], "needs": "", "wants": [], "refuses": [], "note": "", "verified": False}
-        elif ends[0]["brief"]["style"] == stages.SURPRISE:   # the look was left to us: nothing asked, nothing looked up
-            assert typed in ("surprise me", "anything nice") and not questions and not searches and "extract" not in calls
+        elif ends[0]["brief"]["style"] == stages.SURPRISE:   # the look was left to us: nothing is looked up
+            assert not searches and "extract" not in calls and not (questions and reply in questions[0]["options"])
             assert not ends[0]["brief"]["rules"] and not ends[0]["brief"]["note"]
         else:
             rules, note = ends[0]["brief"]["rules"], ends[0]["brief"]["note"]

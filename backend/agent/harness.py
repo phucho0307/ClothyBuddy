@@ -22,6 +22,7 @@ from pydantic import BaseModel, ValidationError
 
 from agent import photos, store
 from agent.photos import Photo
+from agent.schemas import Body
 from config import settings
 
 log = logging.getLogger("agent")
@@ -269,9 +270,9 @@ class Run:
                 failures += 1
         raise AgentError("The AI service is busy. Try again in a minute.", 503)
 
-    async def draw(self, stage: str, images: list[Photo], prompt: str, person: bool = False) -> Photo:
-        """`person`: the first photo is of whoever wears the clothes, not of a garment."""
-        artist = (partial(self._draw_modal, person=person) if on_modal() else
+    async def draw(self, stage: str, images: list[Photo], prompt: str, person: bool = False, body: Body | None = None) -> Photo:
+        """`person`: the first photo is of whoever wears the clothes, not of a garment. `body` is what they measured."""
+        artist = (partial(self._draw_modal, person=person, body=body) if on_modal() else
                   self._draw_cloudflare if on_cloudflare() else self._draw_gemini)
         for words in (prompt, f"{prompt} {CALMER}"):
             if picture := await artist(stage, images, words):
@@ -306,7 +307,7 @@ class Run:
                     return part.inline_data.data, part.inline_data.mime_type or "image/png"
         raise AgentError("No image came back for that photo. Try a clear full-body one.", 422)
 
-    async def _draw_modal(self, stage: str, images: list[Photo], prompt: str, person: bool) -> Photo | None:
+    async def _draw_modal(self, stage: str, images: list[Photo], prompt: str, person: bool, body: Body | None) -> Photo | None:
         """None when its own check finds nudity."""
         self._admit()
         model, started, breaks = "qwen-image-2.1-turbo", time.monotonic(), 0
@@ -316,7 +317,8 @@ class Run:
                 try:
                     res = await http.get(settings.modal_url)   # asleep, it answers 503; asking wakes it
                     if res.status_code == 200:
-                        res = await http.post(settings.modal_url, data={"prompt": prompt, "person": person},
+                        res = await http.post(settings.modal_url, data={
+                            "prompt": prompt, "person": person, "body": body.model_dump_json(exclude_none=True) if body else ""},
                                               files=files)
                     if res.status_code != 503 or time.monotonic() - started >= WAKE_S:
                         break

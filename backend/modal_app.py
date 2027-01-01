@@ -10,6 +10,7 @@ https://modal.com/docs/guide/security
 """
 
 import io
+import json
 import threading
 import time
 
@@ -26,6 +27,12 @@ A100_USD, H100_USD = 0.0008, 0.0013   # a second, with the processor and memory 
 # words for better proportions, the model only drew the same body further away.
 HEADS = 6.8                # how many of their own heads tall an adult is, hair included; pictures add a little
 HEAD, LEGS = 0.86, 1.10    # the most the head shrinks and the legs grow: what undoes a phone held two metres away
+GREY = (225, 225, 225)     # what people stand on once they are cut out
+
+# Numbers change nothing in a prompt either: 58 kg and 92 kg gave the same body. What a tape says, in cm, as the width
+# seen from the front: this much of it, and the clothes. The chest is seen with the arms beside it.
+FRONT = {"chest": (.49, 4), "waist": (.36, 4), "hips": (.365, 3)}
+INSEAM, SHIN = .455, .44   # an average leg for the height, and hips to ankles for head to ankles in a usual photo
 
 app = modal.App("clothy-buddy")
 weights = modal.Volume.from_name("clothy-buddy-weights", create_if_missing=True)
@@ -73,6 +80,75 @@ def straighten(page, joints, sure, top, bottom):
                           fillcolor=page.getpixel((0, 0)))
 
 
+def to_size(page, joints, sure, body):
+    """Someone in the plain clothes of their prepared photo, with the chest, waist, hips and legs they measured. `body`
+    is in cm. The photo is trusted: small differences stay, and no part changes by more than 15%."""
+    from PIL import Image, ImageChops
+    box = ImageChops.difference(page, Image.new("RGB", page.size, GREY)).convert("L").point(lambda v: 255 * (v > 3)).getbbox()
+    if min(sure) < 3 or not box or not body.get("height"):
+        return page
+    top, bottom = box[1], box[3]
+    shoulders, hips, ankles = (sum(joints[i][1] for i in ids) / 2 for ids in ((5, 6), (11, 12), (15, 16)))
+    middle, torso = sum(joints[i][0] for i in (5, 6, 11, 12)) / 4, hips - shoulders
+    if torso <= 0 or ankles <= hips:
+        return page
+    cm = (bottom - top) / (body["height"] + 2.5)   # hair
+
+    def half(y, cloth):
+        """Half the width of them there, or of their clothes between the arms."""
+        def there(x):
+            r, g, b = page.getpixel((x, y))
+            return (r - b < 20 and min(r, g, b) > 100 if cloth else True) and max(abs(c - 225) for c in (r, g, b)) > 2
+        ends = []
+        for way in (-1, 1):
+            x = last = round(middle)
+            while 0 <= x < page.width and abs(x - last) < 8:   # over a crease or a fold
+                last, x = x if there(x) else last, x + way
+            ends.append(last)
+        return (ends[1] - ends[0]) / 2
+
+    # Height on the page -> how much wider, and how far from the middle that goes: what is further out only moves along.
+    stops = [(shoulders - .15 * torso, 1, 0)]
+    for part, at in (("chest", .25), ("waist", .68), ("hips", 1.05)):
+        y = shoulders + at * torso
+        seen = sorted(half(round(y) + d, part != "chest") for d in (-8, -4, 0, 4, 8))[2]
+        share, clothes = FRONT[part]
+        ratio = (share * body[part] + clothes) * cm / (2 * seen) if body.get(part) and seen > 4 * cm else 1
+        wider = min(max(ratio, .85), 1.15) if .6 < ratio < 1.6 and abs(ratio - 1) > .04 else 1   # further off is a mistake
+        stops.append((y, wider, seen))
+    stops.append((ankles, 1, stops[-1][2]))
+    longer = 1
+    if body.get("inseam"):
+        share = SHIN * body["inseam"] / body["height"] / INSEAM
+        longer = min(max(share * (hips - top) / ((1 - share) * (ankles - hips)), .9), 1.15)
+    if longer == 1 and all(wider == 1 for _, wider, _ in stops):
+        return page
+
+    def ease(t):
+        t = min(max(t, 0), 1)
+        return t * t * (3 - 2 * t)
+
+    def across(y):
+        for (y1, *a), (y2, *b) in zip(stops, stops[1:]):
+            if y <= y2:
+                return [p + (q - p) * ease((y - y1) / (y2 - y1)) for p, q in zip(a, b)]
+        return stops[-1][1:]
+
+    step, mesh, at = 6, [], 0.0
+    for y in range(0, page.height, step):
+        end = min(y + step, page.height)
+        below = at + (1 + (longer - 1) * ease((y - hips + .3 * torso) / (.6 * torso))) * (end - y)
+        wider, far = across((y + end) / 2)
+        left, right = round(middle - far * wider), round(middle + far * wider)
+        moved = far * (wider - 1)
+        for x1, x2, from1, from2 in ((0, left, moved, middle - far), (left, right, middle - far, middle + far),
+                                     (right, page.width, middle + far, page.width - moved)):
+            if x2 > x1:
+                mesh.append(((x1, round(at), x2, round(below)), (from1, y, from1, end, from2, end, from2, y)))
+        at = below
+    return page.transform((page.width, round(at)), Image.Transform.MESH, mesh, Image.Resampling.BICUBIC, fillcolor=GREY)
+
+
 @app.function(image=image, volumes={"/weights": weights}, timeout=3600, cpu=2)
 def copy_models():
     from huggingface_hub import snapshot_download
@@ -116,12 +192,19 @@ class Studio:
         threading.Thread(target=uvicorn.run, args=(self.web(),), kwargs={"host": "0.0.0.0", "port": 8000},
                          daemon=True).start()
 
-    def alone(self, photo):
-        """The person on plain grey, with space around them and natural proportions. Pictures kept the room of the photo
+    def find(self, page):
+        """Where the likeliest person's joints are, and how sure each is, or None."""
+        import torch
+        from torchvision.transforms.functional import to_tensor
+        with torch.no_grad():
+            found = self.joints([to_tensor(page).cuda()])[0]
+        return (found["keypoints"][0][:, :2].tolist(), found["keypoints_scores"][0].tolist()) if len(found["scores"]) else None
+
+    def alone(self, photo, body):
+        """The person on plain grey, with space around them and natural proportions, theirs if they measured them. Pictures kept the room of the photo
         instead of the place asked for, and copied the pose, forgetting a bag, of someone who filled it."""
         import torch
         from PIL import Image
-        from torchvision.transforms.functional import to_tensor
         with torch.no_grad():
             seen = self.cutter(self.for_cutter(photo)[None].cuda())["out"].softmax(1)[0, 15]   # 15 is "person"
         # Only what is surely them: a faint rim of the room was drawn as fur along their legs.
@@ -129,25 +212,24 @@ class Studio:
         left, top, right, bottom = mask.point(lambda v: 255 * (v > 127)).getbbox() or (0, 0, 0, 0)
         if bottom - top < photo.height / 5:   # nobody found
             return photo
-        grey, edge = (225, 225, 225), photo.height // 50
-        cut = Image.composite(photo, Image.new("RGB", photo.size, grey), mask).crop(
+        edge = photo.height // 50
+        cut = Image.composite(photo, Image.new("RGB", photo.size, GREY), mask).crop(
             (max(left - edge, 0), max(top - edge, 0), min(right + edge, photo.width), min(bottom + edge, photo.height)))
-        page = Image.new("RGB", (round(max(cut.width, cut.height / 2) * 1.35), round(cut.height * 1.35)), grey)
+        page = Image.new("RGB", (round(max(cut.width, cut.height / 2) * 1.35), round(cut.height * 1.35)), GREY)
         page.paste(cut, ((page.width - cut.width) // 2, (page.height - cut.height) // 2))
-        with torch.no_grad():
-            found = self.joints([to_tensor(page).cuda()])[0]   # the likeliest person first
-        if not len(found["scores"]):
-            return page
         above = (page.height - cut.height) // 2 - max(top - edge, 0)   # from the photo's rows to the page's
-        return straighten(page, found["keypoints"][0][:, :2].tolist(), found["keypoints_scores"][0].tolist(),
-                          top + above, bottom + above)
+        if found := self.find(page):
+            page = straighten(page, *found, top + above, bottom + above)
+        if body and (found := self.find(page)):
+            page = to_size(page, *found, body)
+        return page
 
-    def draw(self, photos: list[bytes], prompt: str, person: bool) -> bytes | None:
+    def draw(self, photos: list[bytes], prompt: str, person: bool, body: dict) -> bytes | None:
         """A JPEG, or None when it shows nudity: this model has no filter of its own."""
         from PIL import Image
         photos = [Image.open(io.BytesIO(p)).convert("RGB") for p in photos]
         if person:
-            photos[0] = self.alone(photos[0])
+            photos[0] = self.alone(photos[0], body)
         picture = self.painter(prompt=prompt, image=photos, output_resolution=PHOTO, **SIZE).images[0].convert("RGB")
         if self.checker(picture)[0]["label"] != "normal":   # the likelier of its two labels comes first
             return None
@@ -164,9 +246,9 @@ class Studio:
             return "ready"
 
         @web.post("/")
-        def picture(prompt: str = Form(), images: list[bytes] = File(), person: bool = Form(False)):
+        def picture(prompt: str = Form(), images: list[bytes] = File(), person: bool = Form(False), body: str = Form("")):
             with one_at_a_time:
-                drawn = self.draw(images, prompt, person)
+                drawn = self.draw(images, prompt, person, json.loads(body or "{}"))
                 now = time.time()
                 usd, self.unpaid_from = (now - self.unpaid_from) * self.usd, now
             # What the GPU cost since the last picture, for the app's own spend cap.

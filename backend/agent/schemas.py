@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 Category = Literal["top", "bottom", "onepiece", "outerwear", "shoes", "accessory"]
 Wear = Literal["men", "women", "both"]   # what the user said they wear, on first launch
@@ -52,7 +52,7 @@ Refuses = Annotated[list[str], Field(description="Pieces, colours, fabrics or pr
 
 
 class GateVerdict(BaseModel):
-    kind: Literal["style", "vague", "nonsense", "unsafe"]
+    kind: Literal["style", "open", "vague", "nonsense", "unsafe"]
     # Separate fields, all always answered: in one free-text field, one detail crowded out another,
     # and "muscles" alone didn't say whether to show or hide them.
     show: str = Field(description="Part or quality of their body the clothes should show off, under 6 words, spelled "
@@ -214,6 +214,16 @@ class Person(BaseModel):
     wear: Wear = "both"
     about: str = Field(default="", max_length=600)   # their answers, a line each
     never: list[Named] = Field(default=[], max_length=80)   # what they never wear, in English like the labels
+
+
+class Body(BaseModel):
+    """What they measured, in cm. It goes with their photo to the drawing server, and is not kept."""
+    model_config = ConfigDict(extra="forbid")
+    height: int = Field(ge=130, le=220)   # the photo has no scale without it
+    chest: int | None = Field(default=None, ge=50, le=180)
+    waist: int | None = Field(default=None, ge=40, le=180)
+    hips: int | None = Field(default=None, ge=50, le=180)
+    inseam: int | None = Field(default=None, ge=50, le=110)
 
 
 class NeverRequest(BaseModel):

@@ -41,6 +41,12 @@ export const QUESTIONS = [
     { id: 'weight', label: 'Weight', range: [35, 150, 65], say: kg => `${kg} kg / ${Math.round(kg * 2.2046)} lb`, tell: v => `Weight: ${v} kg.` },
     { id: 'size', short: true, options: ['XS', 'S', 'M', 'L', 'XL', 'XXL'], tell: v => `Clothes size: ${v}.` },
   ] },
+  { name: 'Measurements', title: 'Got a tape measure?', when: a => a.height, parts: [   // a photo has no scale without a height
+    { id: 'chest', label: 'Chest', range: [70, 140, 95], say: inches, tell: v => `Chest ${v} cm.` },
+    { id: 'waist', label: 'Waist', range: [55, 140, 80], say: inches, tell: v => `Waist ${v} cm.` },
+    { id: 'hips', label: 'Hips', range: [70, 150, 96], say: inches, tell: v => `Hips ${v} cm.` },
+    { id: 'inseam', label: 'Inside leg', range: [60, 100, 78], say: inches, tell: v => `Inside leg ${v} cm.` },
+  ] },
 ]
 // Only offered to who wears that kind, or both.
 const ONLY = { Chest: 'men', Ties: 'men', Waist: 'women', Heels: 'women', 'Bare shoulders': 'women' }
@@ -48,6 +54,10 @@ const ONLY = { Chest: 'men', Ties: 'men', Waist: 'women', Heels: 'women', 'Bare 
 function feet(cm) {
   const inches = Math.round(cm / 2.54)
   return `${cm} cm / ${Math.floor(inches / 12)}′${inches % 12}″`
+}
+
+function inches(cm) {
+  return `${cm} cm / ${Math.round(cm / 2.54)}″`
 }
 
 export const applies = (q, a) => !q.when || !!q.when(a)
@@ -78,5 +88,10 @@ export const told = (a) => ({
 })
 
 // For a drawing without a photo of them: someone of their age and size wears it.
-export const build = ({ age, height, weight, size }) =>
-  [age && `${age} years old`, height && `${height} cm tall`, weight && `${weight} kg`, size && `size ${size}`].filter(Boolean).join(', ')
+export const build = ({ age, height, weight, size, chest, waist, hips }) =>
+  [age && `${age} years old`, height && `${height} cm tall`, weight && `${weight} kg`, size && `size ${size}`, chest && `chest ${chest} cm`,
+    waist && `waist ${waist} cm`, hips && `hips ${hips} cm`].filter(Boolean).join(', ')
+
+// For a drawing from their photo, which is brought to what they measured. Null when there is nothing to go by.
+export const measured = ({ height, chest, waist, hips, inseam }) =>
+  height && (chest || waist || hips || inseam) ? { height, chest, waist, hips, inseam } : null
