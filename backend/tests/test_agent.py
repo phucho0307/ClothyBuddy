@@ -1660,15 +1660,39 @@ def test_only_a_made_up_model_is_asked_to_look_good_in_the_outfit_picture(monkey
     assert [stages.GOOD_LOOKING in p for p in prompts] == [True, False]
 
 
+def on_plain(tall: int) -> bytes:
+    """Someone 20 px wide on plain grey, 100 px high."""
+    page, out = Image.new("RGB", (80, 100), (225, 225, 225)), io.BytesIO()
+    page.paste("navy", (30, 10, 50, 10 + tall))
+    page.save(out, "PNG")
+    return out.getvalue()
+
+
+WHOLE, CROPPED = on_plain(80), on_plain(90)
+
+
+@pytest.mark.parametrize("drawn, used", [([WHOLE], WHOLE), ([CROPPED, WHOLE], WHOLE), ([CROPPED, CROPPED], b"photo")])
+def test_a_touched_up_photo_that_lost_their_feet_is_never_used(monkeypatch, drawn, used):
+    """Every outfit is drawn from it, so one bad copy would spoil them all."""
+    left = list(drawn)
+
+    async def draw(self, *_, **__):
+        return left.pop(0), "image/png"
+
+    monkeypatch.setattr(Run, "draw", draw)
+    assert asyncio.run(stages.touch_up((b"photo", "image/jpeg")))[0] == used and not left
+
+
 def test_their_photo_is_touched_up_and_stays_them(api, monkeypatch):
     seen, photo = fake_draw(monkeypatch), make_image_bytes()
+    monkeypatch.setattr(stages.photos, "all_in", lambda data: True)
     send = lambda: api.post("/api/agent/portrait", files={"person": ("me.jpg", photo, "image/jpeg")})
     monkeypatch.setattr(settings, "modal_url", "")
     assert send().status_code == 204 and not seen   # only our own GPU was tried on faces
     fake_modal(monkeypatch)
     assert send().json() == {"image": "aW1n", "mime": "image/png"}
     assert seen["images"] == [(photo, "image/jpeg")] and seen["person"]
-    assert "same face shape, features, age, skin tone, body" in seen["prompt"]
+    assert "same face shape, features, age, skin tone and body" in seen["prompt"]
     assert api.post("/api/agent/portrait", files={"person": ("me.txt", b"x", "text/plain")}).status_code == 400
 
 

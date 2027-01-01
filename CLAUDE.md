@@ -44,7 +44,7 @@ npm test
 - `knowledge.py`: chunking, embeddings and retrieval over public pages (sqlite-vec). `store.py`: SQLite for briefs, aliases, rule feedback, daily spend and content-free traces. `schemas.py`: typed contracts.
 - `harness.py`: `Run`, which wraps every model, embedding, search and picture call.
 
-`backend/modal_app.py`: the drawing server that runs on Modal, apart from the app.
+`backend/modal_app.py`: the drawing server that runs on Modal, apart from the app. It also cuts the person out of their photo, and puts right the big head and short legs of a phone held too close (`straighten`). A change there needs a deploy; a new model in `copy_models`, a `modal run` first.
 
 `backend/routers/agent.py`: HTTP. `/brief`, `/answer` and `/suggest` stream newline-delimited JSON; the rest are plain JSON.
 

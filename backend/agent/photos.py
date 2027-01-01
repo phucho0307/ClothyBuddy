@@ -43,6 +43,13 @@ def cut_out(photo: Photo, box: list[int]) -> Photo:
     return _jpeg(frame)
 
 
+def all_in(data: bytes) -> bool:
+    """Whether nobody is cut off by the edge of a picture on a plain background."""
+    img = _open(data).resize((60, 80))
+    rim = [img.getpixel((x, y)) for x in range(60) for y in range(80) if x in (0, 59) or y in (0, 79)]
+    return max(max(channel) - min(channel) for channel in zip(*rim)) < 40   # 2 to 4 when whole, 91 when cut off
+
+
 def sheet(photos: list[Photo]) -> Photo:
     """Several photos as one, two per row, so none is left out."""
     tile, cols = 256, 2

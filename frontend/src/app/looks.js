@@ -27,15 +27,16 @@ export const pictureOf = (look) => (look.mine || asMade(look)) && look.image || 
 
 // People are drawn from a touched-up copy of their photo, made once and kept beside it as `best`. Drawings that start
 // together wait for the same one. When it can't be made, the photo itself does.
-let last = {}   // the photo last touched up, and its copy
+const TOUCH = 2   // raised when the server touches photos up in another way, so older copies are made again
+let last = {}     // the photo last touched up, and its copy
 const atTheirBest = (person) => {
-  if (!person || person.best) return person?.best
+  if (!person || person.touch === TOUCH) return person?.best
   const { image } = person
   if (last.of !== image) {
     const copy = touchUp(image).then(async made => {
       if (!made) return image
       const best = await toStored(made)
-      await change('kv', 'person', row => row.image.at === image.at ? { ...row, best } : row)
+      await change('kv', 'person', row => row.image.at === image.at ? { ...row, best, touch: TOUCH } : row)
       return best
     }).catch(() => {
       last = {}

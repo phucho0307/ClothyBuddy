@@ -39,6 +39,16 @@ describe('Their photo at its best', () => {
     expect(asked).toEqual([3])
   })
 
+  it('is made again when the one they have is from before photos were touched up as they are now', async () => {
+    await store.put('kv', { id: 'person', image: { ...image, at: 1 }, best: image })
+    const user = userEvent.setup()
+    render(<App />)
+    await lookUp(user)
+    await waitFor(() => expect(drawn).toEqual([9, 9, 9]))
+    expect(asked).toEqual([3])
+    expect(await best()).toBe('better me')
+  })
+
   it('gives way to the photo itself when it can’t be made, and is tried again', async () => {
     const works = routes.portrait
     routes.portrait = (o) => { works(o); return reply({ detail: 'Busy.' }, 503) }

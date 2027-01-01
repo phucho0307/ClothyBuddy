@@ -540,16 +540,23 @@ GOOD_LOOKING = ("They are good-looking: well rested, clear healthy skin, freshly
 # Nothing here may change whose face it is, their age, their body or their skin tone. Asked for a fresh cut, it once shaved
 # the head.
 TOUCH_UP = ("Retouch this photo of the person in image 1, lightly, the way a good portrait photographer does for a client. They "
-            "stay clearly the same person: same face shape, features, age, skin tone, body, expression, clothes and framing, "
-            "with their own freckles, moles and lines. Change only this: hair fresh from a good hairdresser, tidy and shiny, "
-            "with its own length, parting and natural wave or curl; even, healthy, glowing skin without blemishes or shadows "
-            "under the eyes; bright, rested eyes; soft, bright light from the front; shoulders back.")
+            "stay clearly the same person: same face shape, features, age, skin tone and body, same clothes, with their own "
+            "freckles, moles and lines. As much of them is in the picture as in image 1, from as far away. Change only this: "
+            "hair fresh from a good hairdresser, tidy and shiny, with its own length, parting and natural wave or curl; even, "
+            "healthy, glowing skin without blemishes or shadows under the eyes; bright, rested eyes; a hint of a warm, "
+            "confident smile with closed lips; standing tall, shoulders back; soft, bright light from the front.")
 
 
 async def touch_up(person: Photo) -> Photo:
     """Their photo as they would like to see it, for every outfit to be drawn from. A drawing copies whoever it is shown,
-    so asking for a better look in the outfit's own picture changes nothing."""
-    return await Run("portrait", 2).draw("portrait", [person], TOUCH_UP, person=True)
+    so asking for a better look in the outfit's own picture changes nothing. Their big head and short legs, from a phone
+    held too close, are put right by the drawing server (modal_app.py)."""
+    run = Run("portrait", 4)
+    for _ in range(2):   # now and then it comes closer, and cuts off their feet
+        better = await run.draw("portrait", [person], TOUCH_UP, person=True)
+        if photos.all_in(better[0]):
+            return better
+    return person
 
 
 async def _look_at(run: Run, garments: list[Photo], labels: list[str],
