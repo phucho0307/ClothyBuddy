@@ -96,7 +96,8 @@ async def plan_week(req: PlanRequest) -> Planned:
 
 async def _plan(req: PlanRequest) -> Planned:
     refused = [g for g in req.garments if dress_graph._named(g, dress_graph._names(req.never), fit=True)]
-    req = req.model_copy(update={"garments": dress_graph._without(req.garments, {g.id for g in refused}, set())})
+    for unwanted in ({g.id for g in refused}, dress_graph.womenswear(req)):
+        req = req.model_copy(update={"garments": dress_graph._without(req.garments, unwanted, set())})
     forced = [g for g in refused if g in req.garments]
     kinds = {g.id: g.category for g in req.garments}
     cats = set(kinds.values())

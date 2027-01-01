@@ -18,7 +18,7 @@ from PIL import Image
 
 from agent import dress_graph, harness, knowledge, photos, plan, stages, store, style_graph, suggest
 from agent.harness import AgentError, Run
-from agent.schemas import (Boxes, ComposeRequest, DraftBrief, GarmentTags, GateVerdict, NeedsCheck, NeverList, OutfitSet,
+from agent.schemas import (Boxes, ComposeRequest, DraftBrief, FinishedSet, GarmentTags, GateVerdict, NeedsCheck, NeverList, OutfitSet,
                            PlanEvent, PlanRequest, PlanSet, Seen, ToBuyList, Wishes)
 from config import settings
 from main import app
@@ -1114,7 +1114,7 @@ def test_reading_the_added_words_never_takes_the_time_to_pick_clothes(api, monke
     async def ask(self, stage, contents, schema, system, timeout_s=15, models=None, careful=False):
         if stage in ("wishes", "seen"):
             await asyncio.sleep(3)   # every small model times out, one after the other
-        return ALL_LOOKS if schema is OutfitSet else NeedsCheck(looks=[]) if schema is NeedsCheck else Wishes(wants=[], refuses=[])
+        return ALL_LOOKS if schema is FinishedSet else NeedsCheck(looks=[]) if schema is NeedsCheck else Wishes(wants=[], refuses=[])
 
     monkeypatch.setattr(Run, "ask", ask)
     monkeypatch.setattr(dress_graph, "READ_S", .01, raising=False)
@@ -1527,6 +1527,41 @@ def test_the_same_trousers_in_every_outfit_are_swapped_in_some(api, monkeypatch)
     assert "Every outfit wears wide trousers (w): give at least one a different bottom" in prompts[1][1][0]
     shown = [o["item_ids"] for o in res.json()["outfits"]]
     assert len(shown) == 3 and ["t1", "j"] in shown[:2]   # what repeats the least comes before what repeats more
+
+
+def test_a_jacket_the_style_names_is_not_a_uniform(api, monkeypatch):
+    clothes = [*THREE_TOPS, garment("b", "bottom"), garment("j", "bottom", "jeans"), garment("k", "outerwear", "track jacket"), garment("p", "outerwear", "puffer")]
+    same = outfits(outfit("t1", "b", "k"), outfit("t2", "j", "k"), outfit("t3", "b", "k"))
+    prompts = fake_ask(monkeypatch, same, outfits(outfit("t1", "j", "p")))
+    res = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": clothes})
+    assert "Every outfit wears track jacket (k): give at least one a different outerwear" in prompts[1][1][0]
+    assert ["t1", "j", "p"] in [o["item_ids"] for o in res.json()["outfits"]]
+
+
+@pytest.mark.parametrize("wear, more, offered", [
+    ("men", {}, {"t", "b"}), ("women", {}, {"t", "b", "k", "d"}), ("both", {}, {"t", "b", "k", "d"}),
+    ("men", {"must_wear": ["k"]}, {"t", "k", "b"}), ("men", {"brief": BRIEF | {"wants": ["skirt"]}}, {"t", "b", "k"})])
+def test_menswear_has_no_skirts_or_dresses_unless_they_are_asked_for(api, monkeypatch, wear, more, offered):
+    clothes = [garment("t", "top", "dress shirt"), garment("b", "bottom", "dress trousers"), garment("k", "bottom", "pleated midi skirt"),
+               garment("d", "onepiece", "slip dress")]
+    prompts = fake_ask(monkeypatch, *[outfits(outfit("t", "k" if "k" in offered and more else "b"))] * 2)
+    api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": clothes, "wear": wear, **more})
+    wardrobe = prompts[0][1][0].split("GARMENTS")[1]
+    assert {i for i in "tbkd" if f"\n{i}|" in wardrobe} == offered
+
+
+def test_someone_in_menswear_who_owns_only_a_dress_still_gets_it(api, monkeypatch):
+    fake_ask(monkeypatch, *[outfits(outfit("d"))] * 2)
+    res = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": [garment("d", "onepiece", "slip dress")], "wear": "men"})
+    assert [o["item_ids"] for o in res.json()["outfits"]] == [["d"]]
+
+
+def test_accessories_named_apart_are_part_of_the_outfit(api, monkeypatch):
+    clothes = [garment("t", "top"), garment("b", "bottom"), garment("c", "accessory", "cap"), garment("w", "accessory", "watch")]
+    made = FinishedSet.model_validate({"outfits": [outfit("t", "b", "w") | {"accessories": ["w", "c", "t", "made up"]}]})
+    fake_ask(monkeypatch, made)
+    res = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": clothes}).json()
+    assert [o["item_ids"] for o in res["outfits"]] == [["t", "b", "w", "c"]] and "accessories" not in res["outfits"][0]
 
 
 def test_a_failed_swap_keeps_the_first_outfits(api, monkeypatch):
@@ -2240,7 +2275,7 @@ def test_the_best_model_gets_a_second_try_when_it_is_busy_or_silent(monkeypatch,
     (lambda: plan.plan_week(PlanRequest.model_validate({"events": WEEK[:1], "garments": WARDROBE})), [60, 60, 60, 60])])
 def test_the_best_model_gets_two_tries_of_a_minute_and_the_others_still_get_their_turn(monkeypatch, pick, seconds):
     clock, asked, answers = [1000.0], [], {
-        OutfitSet: ALL_LOOKS.model_dump_json(), PlanSet: '{"looks": [{"event_id": "w1", "item_ids": ["t", "b", "s"], "why": "", "missing": ""}]}'}
+        FinishedSet: json.dumps({"outfits": [o.model_dump() | {"accessories": []} for o in ALL_LOOKS.outfits]}), PlanSet: '{"looks": [{"event_id": "w1", "item_ids": ["t", "b", "s"], "why": "", "missing": ""}]}'}
 
     async def call(self, model, contents, config, timeout_s):
         self._admit()
@@ -2320,7 +2355,7 @@ def test_only_outfit_building_uses_the_scarce_model(api, monkeypatch):
             return Wishes(wants=[], refuses=["jeans"])
         if schema is Seen:
             return Seen(show="", cold=False, covers=[])
-        return ALL_LOOKS if schema is OutfitSet else NeedsCheck.model_validate(
+        return ALL_LOOKS if schema is FinishedSet else NeedsCheck.model_validate(
             {"looks": [{"outfit": 1, "reason": "no", "against": ["b"], "lacks": []}]})
 
     monkeypatch.setattr(Run, "ask", ask)
@@ -2633,13 +2668,22 @@ def test_what_they_measured_goes_with_their_photo_to_the_drawing_server(api, mon
     picture = httpx.Response(200, content=b"jpg")
     sent = fake_modal(monkeypatch, *[httpx.Response(200), picture] * 3)
     me = ("person", img)
-    assert send('{"height": 172, "waist": 80}', me).status_code == 200
-    assert json.loads(sent[-1]["body"]) == {"height": 172, "waist": 80}
+    assert send('{"height": 172, "waist": 80, "shoulders": 44, "back": 46}', me).status_code == 200
+    assert json.loads(sent[-1]["body"]) == {"height": 172, "waist": 80, "shoulders": 44, "back": 46}
     assert send("", me).status_code == send('{"height": 172}').status_code == 200   # none, or nobody to reshape
     assert [s["body"] for s in sent if s != "knock"][1:] == ["", ""]
     for wrong in ('{"height": 20}', '{"waist": "<b>"}', "nonsense", '{"height": 172, "name": "x"}'):
         assert send(wrong, me).status_code == 422
     assert len(sent) == 6
+
+
+def test_a_week_in_menswear_has_no_skirts(api, monkeypatch):
+    prompts = fake_ask(monkeypatch, *[PlanSet(looks=[])] * 4)
+    clothes = [*CLOSET, garment("k", "bottom", "midi skirt")]
+    for wear, offered in (("men", False), ("women", True)):
+        prompts.clear()
+        api.post("/api/agent/plan", json={"events": WEEK, "garments": clothes, "wear": wear})
+        assert ("midi skirt" in prompts[0][1][0]) == offered
 
 
 def test_plan_needs_a_complete_wardrobe_and_valid_times(api, monkeypatch):

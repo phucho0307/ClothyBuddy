@@ -220,9 +220,11 @@ class Body(BaseModel):
     """What they measured, in cm. It goes with their photo to the drawing server, and is not kept."""
     model_config = ConfigDict(extra="forbid")
     height: int = Field(ge=130, le=220)   # the photo has no scale without it
+    shoulders: int | None = Field(default=None, ge=25, le=80)
     chest: int | None = Field(default=None, ge=50, le=180)
     waist: int | None = Field(default=None, ge=40, le=180)
     hips: int | None = Field(default=None, ge=50, le=180)
+    back: int | None = Field(default=None, ge=25, le=80)
     inseam: int | None = Field(default=None, ge=50, le=110)
 
 
@@ -249,6 +251,18 @@ class Outfit(BaseModel):
 
 class OutfitSet(BaseModel):
     outfits: list[Outfit]
+
+
+class Finished(Outfit):
+    # Asked on its own: with only a sentence about it in the prompt, small models left accessories out.
+    accessories: list[str] = Field(description="Ids of the 1 or 2 accessories from the wardrobe that finish this outfit: the "
+                                               "nearest to what people in this style wear, others than in the last outfit. "
+                                               "WEARS counts for them too: no pearls, lace or handbag for menswear. Empty "
+                                               "only when each would look odd with it")
+
+
+class FinishedSet(BaseModel):
+    outfits: list[Finished]
 
 
 class Dressed(OutfitSet):
@@ -303,13 +317,14 @@ class ToBuyList(BaseModel):
 class Box(BaseModel):
     photo: int = Field(description="Photo number")
     box_2d: list[int] = Field(description="ymin, xmin, ymax, xmax of the garment, each from 0 to 1000")
-    worn: str = Field("", description="Bags and accessories only: where on the body it goes")
+    worn: str = Field("", description="How they wear it with the others")
 
 
 class Boxes(BaseModel):
     boxes: list[Box]
     scene: str = ""   # a place to be photographed in
     poses: list[str] = []   # and ways to stand or walk there
+    camera: str = ""   # what kind of photo it is
 
 
 # --- Week plan -------------------------------------------------------------

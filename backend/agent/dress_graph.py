@@ -34,7 +34,7 @@ from langgraph.types import Command
 
 from agent import stages
 from agent.harness import CANT_HELP, AgentError, Run
-from agent.schemas import ComposeRequest, Dressed, Garment, NeedsCheck, Outfit, OutfitSet, Rule, StyleBrief
+from agent.schemas import ComposeRequest, Dressed, FinishedSet, Garment, NeedsCheck, Outfit, OutfitSet, Rule, StyleBrief
 from config import settings
 
 MAX_PER_CATEGORY = 20  # the model sees at most this many pieces of each kind
@@ -52,6 +52,7 @@ FITS = {"fitted": "fitted tight slim skinny", "loose": "loose baggy oversized re
 # What some words say about a piece without saying it.
 IMPLIED = {"pump": "heel", "stiletto": "heel", "wedg": "heel", "strapless": "bareshoulder", "halter": "bareshoulder"}
 # Size words match nothing alone: a long sleeve tee is not a long velvet coat.
+WOMENSWEAR = re.compile(r"(?:skirt|dress|gown|heels|pumps)\s*$", re.I)   # the last word: a dress shirt is menswear
 SIZES = {"long", "short", "wide", "high", "low", "big", "small", "thick", "thin"}
 
 
@@ -154,6 +155,11 @@ def _lacks(garments: list[Garment], fixed: set[str] = frozenset()) -> set[str]:
     if "bottom" in fixed:   # no dress goes with it
         return {"top"} - kinds
     return set() if "onepiece" in kinds or {"top", "bottom"} <= kinds else {"top", "bottom", "onepiece"} - kinds
+
+
+def womenswear(req) -> set[str]:
+    """The skirts and dresses of someone who wears menswear, by id."""
+    return {g.id for g in req.garments if req.wear == "men" and WOMENSWEAR.search(g.type)}
 
 
 def _without(garments: list[Garment], unwanted: set[str], fixed: set[str]) -> list[Garment]:
@@ -264,11 +270,14 @@ async def fit(state: State) -> State:
         notes.append(f"You have no top to wear with the {alone[0]} yet, so it’s left out.")
     req, fixed = req.model_copy(update={"must_wear": must}), {g.category for g in owned if g.id in must}
 
-    # What they rule out goes first, by code: no later step has to work for it to stay out. Then what
-    # hides the part they want to show, and what the style avoids.
+    # What they rule out goes first, by code: no later step has to work for it to stay out. Then skirts and dresses
+    # from menswear, what hides the part they want to show, and what the style avoids.
     refused, asked, want = _refused(req), _asked(req), _split(req.brief.rules)[0]
     hides = state["hides"] - {*must, *asked}
-    kept = _without(_without(_without(owned, refused, fixed), hides, fixed), _avoided(req), fixed)
+    others = womenswear(req) - {*must, *asked}
+    kept = owned
+    for unwanted in (refused, others, hides, _avoided(req)):
+        kept = _without(kept, unwanted, fixed)
     if not want:
         random.shuffle(kept)   # nothing makes a piece the closest: don't offer the same ones every time
     # What they must wear and ask for first, then the best matches, capped per category.
@@ -302,7 +311,7 @@ async def fit(state: State) -> State:
 async def compose(state: State) -> Command:
     if not (error := state["req"].brief.error):
         try:
-            result = await state["run"].ask("compose", [state["prompt"]], OutfitSet, stages.COMPOSE_SYSTEM,
+            result = await state["run"].ask("compose", [state["prompt"]], FinishedSet, stages.COMPOSE_SYSTEM,
                                             COMPOSE_S, settings.agent_dress_models, careful=BEST_S)
             return Command(goto="check", update={"result": result})
         except AgentError as exc:
@@ -385,7 +394,7 @@ def _possible(req: ComposeRequest) -> int:
 
 
 def _same_in_all(outfits: list[Outfit], req: ComposeRequest) -> list[str]:
-    """The one top or bottom that every outfit wears, although there are others to choose from
+    """The one top, bottom or jacket that every outfit wears, although there are others to choose from
     and it isn't what they asked to wear."""
     if len(outfits) < 2:
         return []
@@ -393,7 +402,7 @@ def _same_in_all(outfits: list[Outfit], req: ComposeRequest) -> list[str]:
     kinds = Counter(g.category for g in req.garments)
     return [f"Every outfit wears {g.type} ({g.id}): give at least one a different {g.category} that suits the needs "
             "and the occasion, if there is one."
-            for g in req.garments if g.id in shared and g.category in ("top", "bottom") and kinds[g.category] > 1]
+            for g in req.garments if g.id in shared and g.category in ("top", "bottom", "outerwear") and kinds[g.category] > 1]
 
 
 def _not_asked(result: OutfitSet, req: ComposeRequest) -> list[str]:
@@ -418,9 +427,10 @@ def _gaps(o: Outfit, req: ComposeRequest) -> dict[str, list[Garment]]:
 
 
 def _whole(result: OutfitSet, req: ComposeRequest) -> tuple[OutfitSet, list[str]]:
-    """The outfits, in the same order, each with the closest piece of every kind it lacks. Also what to ask the
-    model: whether another piece suits better."""
+    """The outfits, in the same order, each with its accessories and the closest piece of every kind it lacks. Also what
+    to ask the model: whether another piece suits better."""
     outfits, ask, used = [], [], Counter()
+    extras = {g.id for g in req.garments if g.category == "accessory"}
     for n, o in enumerate(result.outfits, 1):
         ids, guess = [*o.item_ids], set()
         for kind, own in _gaps(o, req).items():
@@ -433,6 +443,7 @@ def _whole(result: OutfitSet, req: ComposeRequest) -> tuple[OutfitSet, list[str]
                 guess.add(pick.id)
                 ask.append(f"Outfit {n} has no {kind}, so {pick.type} ({pick.id}) was added: change it if one of these "
                            f"suits better: {others}.")
+        ids += [i for i in dict.fromkeys(getattr(o, "accessories", [])) if i in extras and i not in ids][:max(0, stages.MAX_PIECES - len(ids))]
         outfits.append(Whole(name=o.name, why=o.why, missing=o.missing, item_ids=ids, guess=guess))
     return OutfitSet(outfits=outfits), ask
 
@@ -460,7 +471,7 @@ async def repair(state: State) -> State:
             [f"{state['prompt']}\n\nYour last answer: {state['result'].model_dump_json()}\n"
              f"Fix these, and return {_possible(state['req'])} outfits, no two alike: "
              f"{' '.join(state['problems'])}"],
-            OutfitSet, stages.COMPOSE_SYSTEM, TIMEOUT_S, settings.agent_dress_models)
+            FinishedSet, stages.COMPOSE_SYSTEM, TIMEOUT_S, settings.agent_dress_models)
     except AgentError:
         return {}   # finish makes do with the first answer
     fixed, _ = _whole(fixed, state["req"])

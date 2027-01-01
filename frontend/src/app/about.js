@@ -42,9 +42,11 @@ export const QUESTIONS = [
     { id: 'size', short: true, options: ['XS', 'S', 'M', 'L', 'XL', 'XXL'], tell: v => `Clothes size: ${v}.` },
   ] },
   { name: 'Measurements', title: 'Got a tape measure?', when: a => a.height, parts: [   // a photo has no scale without a height
+    { id: 'shoulders', label: 'Across shoulders', range: [32, 60, 42], say: inches, tell: v => `Shoulders ${v} cm.` },
     { id: 'chest', label: 'Chest', range: [70, 140, 95], say: inches, tell: v => `Chest ${v} cm.` },
     { id: 'waist', label: 'Waist', range: [55, 140, 80], say: inches, tell: v => `Waist ${v} cm.` },
     { id: 'hips', label: 'Hips', range: [70, 150, 96], say: inches, tell: v => `Hips ${v} cm.` },
+    { id: 'back', label: 'Back, neck to waist', range: [34, 56, 43], say: inches, tell: v => `Back ${v} cm.` },
     { id: 'inseam', label: 'Inside leg', range: [60, 100, 78], say: inches, tell: v => `Inside leg ${v} cm.` },
   ] },
 ]
@@ -93,5 +95,5 @@ export const build = ({ age, height, weight, size, chest, waist, hips }) =>
     waist && `waist ${waist} cm`, hips && `hips ${hips} cm`].filter(Boolean).join(', ')
 
 // For a drawing from their photo, which is brought to what they measured. Null when there is nothing to go by.
-export const measured = ({ height, chest, waist, hips, inseam }) =>
-  height && (chest || waist || hips || inseam) ? { height, chest, waist, hips, inseam } : null
+export const measured = ({ height, shoulders, chest, waist, hips, back, inseam }) =>
+  height && (shoulders || chest || waist || hips || back || inseam) ? { height, shoulders, chest, waist, hips, back, inseam } : null

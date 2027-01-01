@@ -85,7 +85,7 @@ def prepared(waist, legs=520, hips=150):
     draw.rectangle((x - waist / 2, 400, x + waist / 2, 600), fill="white")
     draw.rectangle((x - hips / 2, 600, x + hips / 2, feet), fill=(170, 170, 170))
     at = {0: 200, 1: 180, 2: 180, 3: 180, 4: 180, 5: 300, 6: 300, 11: hip, 12: hip, 15: feet - 40, 16: feet - 40}
-    return page, [(x, at.get(i, 500)) for i in range(17)]
+    return page, [(x + {5: 105, 6: -105}.get(i, 0), at.get(i, 500)) for i in range(17)]
 
 
 def wide(page, y, colour):
@@ -116,6 +116,38 @@ def test_legs_are_as_long_as_they_were_measured_for_the_height(server, inseam, l
     trousers = lambda of: sum(max(of.getpixel((300, y))) < 180 and min(of.getpixel((300, y))) > 160 for y in range(of.height))
     assert trousers(drawn) / trousers(page) == pytest.approx(longer, abs=.02)
     assert wide(drawn, 200, SKIN) == pytest.approx(91, abs=3)
+
+
+@pytest.mark.parametrize("shoulders, wider", [(39, .87), (45, None), (50, 1.11), (90, None)])
+def test_shoulders_are_as_broad_as_they_were_measured(server, shoulders, wider):
+    page, joints = prepared(waist=216)   # 210 px from joint to joint: 35 cm, so shoulders of 45
+    drawn = server.to_size(page, joints, SURE, {"height": 172, "shoulders": shoulders})
+    if not wider:
+        assert drawn is page
+        return
+    moved = (wider - 1) * 105   # the sleeves beyond the joints only move along
+    assert wide(drawn, 300, WHITE) == pytest.approx(250 + 2 * moved, abs=5)
+    assert wide(drawn, 200, SKIN) == pytest.approx(91, abs=3) and wide(drawn, 900, (170,) * 3) == pytest.approx(150, abs=3)
+
+
+@pytest.mark.parametrize("back, longer", [(40, .91), (44, None), (48, 1.09), (54, 1.15)])
+def test_a_back_is_as_long_as_it_was_measured(server, back, longer):
+    page, joints = prepared(waist=216)   # 320 px from shoulders to hips: 54 cm, so a back of 44
+    drawn = server.to_size(page, joints, SURE, {"height": 172, "back": back})
+    if not longer:
+        assert drawn is page
+        return
+    assert drawn.height - page.height == pytest.approx((longer - 1) * 320, abs=6)
+    face = lambda of: sum(wide(of, y, SKIN) > 80 and wide(of, y, WHITE) == 0 for y in range(100, 250))
+    assert face(drawn) == pytest.approx(face(page), abs=3)   # the head and the legs keep their length
+    trousers = lambda of: sum(wide(of, y, (170,) * 3) > 100 for y in range(700, of.height))
+    assert trousers(drawn) == pytest.approx(trousers(page) + (longer - 1) * 320, abs=12)   # only further down
+
+
+def test_longer_legs_are_for_the_back_they_come_with(server):
+    page, joints = prepared(waist=216, legs=420)
+    tall = [server.to_size(page, joints, SURE, {"height": 172, "inseam": 78, "back": back}).height for back in (39, 50)]
+    assert tall[1] - tall[0] > (1.1 - .9) * 320
 
 
 @pytest.mark.parametrize("body, sure", [({"waist": 70}, SURE), ({"height": 172}, SURE), ({"height": 172, "waist": 70}, SURE[:15] + [-2.0] * 2)])

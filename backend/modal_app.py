@@ -32,6 +32,7 @@ GREY = (225, 225, 225)     # what people stand on once they are cut out
 # Numbers change nothing in a prompt either: 58 kg and 92 kg gave the same body. What a tape says, in cm, as the width
 # seen from the front: this much of it, and the clothes. The chest is seen with the arms beside it.
 FRONT = {"chest": (.49, 4), "waist": (.36, 4), "hips": (.365, 3)}
+ACROSS, BACK = .78, .82    # joint to joint for shoulders from edge to edge, and neck to waist for shoulders to hips
 INSEAM, SHIN = .455, .44   # an average leg for the height, and hips to ankles for head to ankles in a usual photo
 
 app = modal.App("clothy-buddy")
@@ -81,8 +82,8 @@ def straighten(page, joints, sure, top, bottom):
 
 
 def to_size(page, joints, sure, body):
-    """Someone in the plain clothes of their prepared photo, with the chest, waist, hips and legs they measured. `body`
-    is in cm. The photo is trusted: small differences stay, and no part changes by more than 15%."""
+    """Someone in the plain clothes of their prepared photo, with the shoulders, chest, waist, hips, back and legs they
+    measured. `body` is in cm. The photo is trusted: small differences stay, and no part changes by more than 15%."""
     from PIL import Image, ImageChops
     box = ImageChops.difference(page, Image.new("RGB", page.size, GREY)).convert("L").point(lambda v: 255 * (v > 3)).getbbox()
     if min(sure) < 3 or not box or not body.get("height"):
@@ -107,21 +108,29 @@ def to_size(page, joints, sure, body):
             ends.append(last)
         return (ends[1] - ends[0]) / 2
 
+    def change(ratio):
+        return min(max(ratio, .85), 1.15) if .6 < ratio < 1.6 and abs(ratio - 1) > .04 else 1   # further off is a mistake
+
     # Height on the page -> how much wider, and how far from the middle that goes: what is further out only moves along.
     stops = [(shoulders - .15 * torso, 1, 0)]
+    seen = abs(joints[5][0] - joints[6][0]) / 2
+    if body.get("shoulders") and seen > 4 * cm:
+        stops.append((shoulders, change(ACROSS * body["shoulders"] * cm / (2 * seen)), seen))
     for part, at in (("chest", .25), ("waist", .68), ("hips", 1.05)):
+        if part == "chest" and len(stops) > 1 and not body.get(part):
+            continue   # it goes along with the shoulders
         y = shoulders + at * torso
         seen = sorted(half(round(y) + d, part != "chest") for d in (-8, -4, 0, 4, 8))[2]
         share, clothes = FRONT[part]
         ratio = (share * body[part] + clothes) * cm / (2 * seen) if body.get(part) and seen > 4 * cm else 1
-        wider = min(max(ratio, .85), 1.15) if .6 < ratio < 1.6 and abs(ratio - 1) > .04 else 1   # further off is a mistake
-        stops.append((y, wider, seen))
+        stops.append((y, change(ratio), seen))
     stops.append((ankles, 1, stops[-1][2]))
+    taller = change(body["back"] / BACK * cm / torso) if body.get("back") else 1   # the trunk
     longer = 1
     if body.get("inseam"):
         share = SHIN * body["inseam"] / body["height"] / INSEAM
-        longer = min(max(share * (hips - top) / ((1 - share) * (ankles - hips)), .9), 1.15)
-    if longer == 1 and all(wider == 1 for _, wider, _ in stops):
+        longer = min(max(share * (hips - top + (taller - 1) * torso) / ((1 - share) * (ankles - hips)), .9), 1.15)
+    if longer == taller == 1 and all(wider == 1 for _, wider, _ in stops):
         return page
 
     def ease(t):
@@ -137,7 +146,9 @@ def to_size(page, joints, sure, body):
     step, mesh, at = 6, [], 0.0
     for y in range(0, page.height, step):
         end = min(y + step, page.height)
-        below = at + (1 + (longer - 1) * ease((y - hips + .3 * torso) / (.6 * torso))) * (end - y)
+        legs = ease((y - hips + .3 * torso) / (.6 * torso))
+        trunk = ease((y - shoulders + .1 * torso) / (.2 * torso)) * (1 - legs)
+        below = at + (1 + (longer - 1) * legs + (taller - 1) * trunk) * (end - y)
         wider, far = across((y + end) / 2)
         left, right = round(middle - far * wider), round(middle + far * wider)
         moved = far * (wider - 1)

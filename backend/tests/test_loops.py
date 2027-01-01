@@ -14,7 +14,7 @@ from PIL import Image
 
 from agent import dress_graph, harness, knowledge, photos, plan, stages, store, style_graph
 from agent.harness import AgentError, Run
-from agent.schemas import ComposeRequest, GateVerdict, NeedsCheck, OutfitSet, PlanRequest, PlanSet, Seen, Wishes
+from agent.schemas import ComposeRequest, FinishedSet, GateVerdict, NeedsCheck, OutfitSet, PlanRequest, PlanSet, Seen, Wishes
 from tests.conftest import make_image_bytes
 from tests.test_agent import BRIEF, PAGES, draft, isolated, rule, strong  # noqa: F401 (fixture)
 
@@ -150,8 +150,8 @@ wardrobes = st.lists(st.tuples(st.sampled_from(CATS), st.sampled_from(["black", 
     lambda pieces: [{"id": f"g{n}", "category": c, "type": f"{c} {n}", "colour": hue} for n, (c, hue) in enumerate(pieces)])
 ids = st.sampled_from([*(f"g{n}" for n in range(9)), "ghost"])
 def answers(looks):
-    return st.tuples(looks, st.sampled_from(["", "red bottom"])).map(lambda out: OutfitSet.model_validate(
-        {"outfits": [{"name": "L", "why": "", "missing": out[1], "item_ids": i} for i in out[0]]}))
+    return st.tuples(looks, st.sampled_from(["", "red bottom"]), st.lists(ids, max_size=3)).map(lambda out: FinishedSet.model_validate(
+        {"outfits": [{"name": "L", "why": "", "missing": out[1], "item_ids": i, "accessories": out[2]} for i in out[0]]}))
 
 
 anything = answers(st.lists(st.lists(ids, max_size=5), max_size=4))

@@ -286,13 +286,13 @@ describe('What they told, in the wardrobe', () => {
   })
 
   it('draws them from their photo with what they measured', async () => {
-    await store.put('kv', { id: 'about', done: true, height: 172, waist: 80, weight: 65 })
+    await store.put('kv', { id: 'about', done: true, height: 172, waist: 80, back: 46, weight: 65 })
     await store.put('kv', { id: 'person', image })
     const user = userEvent.setup()
     render(<App />)
     await lookUp(user)
     await waitFor(() => expect(sent.render).toBeTruthy())
-    expect(JSON.parse(sent.render.get('body'))).toEqual({ height: 172, waist: 80 })
+    expect(JSON.parse(sent.render.get('body'))).toEqual({ height: 172, waist: 80, back: 46 })
     expect(sent.render.has('build')).toBe(false)
   })
 })
