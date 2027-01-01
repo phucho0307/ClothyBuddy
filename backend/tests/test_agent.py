@@ -19,7 +19,7 @@ from PIL import Image
 from agent import dress_graph, harness, knowledge, photos, plan, stages, store, style_graph, suggest
 from agent.harness import AgentError, Run
 from agent.schemas import (Boxes, ComposeRequest, DraftBrief, GarmentTags, GateVerdict, NeedsCheck, NeverList, OutfitSet,
-                           PlanEvent, PlanRequest, PlanSet, ToBuyList, Wishes)
+                           PlanEvent, PlanRequest, PlanSet, Seen, ToBuyList, Wishes)
 from config import settings
 from main import app
 from routers.agent import _until_left, limiter
@@ -82,6 +82,8 @@ def fake_ask(monkeypatch, *answers):
     async def ask(self, stage, contents, schema, system, timeout_s=15, models=None, careful=False):
         if stage == "wishes" and not (queue and isinstance(queue[0], Wishes)):
             return Wishes(wants=[], refuses=[])   # only the tests about it care
+        if stage == "seen" and not (queue and isinstance(queue[0], Seen)):
+            return Seen(show="", cold=False, covers=[])
         prompts.append((stage, contents))
         if isinstance(answer := queue.pop(0), Exception):
             raise answer
@@ -1053,11 +1055,40 @@ def test_what_they_add_in_where_to_counts_like_the_first_text(api, monkeypatch, 
     assert "GARMENTS" not in prompts[0][1][0]
 
 
-@pytest.mark.parametrize("context, calls", [("tall", ["compose", "needs"]), ("", ["compose"]), ("tall, no neon", ["wishes", "compose", "needs"])])
+@pytest.mark.parametrize("context, calls", [
+    ("tall", ["compose", "needs"]), ("", ["compose"]), ("tall, no neon", ["wishes", "seen", "compose", "needs"]),
+    ("show arms; tall", ["seen", "compose", "needs"])])   # the gate writes what they want to show first
 def test_only_words_the_gate_has_not_read_cost_a_call(api, monkeypatch, context, calls):
-    prompts = fake_ask(monkeypatch, *([Wishes(wants=[], refuses=["neon"])] if "wishes" in calls else []), ALL_LOOKS, NeedsCheck(looks=[]))
-    api.post("/api/agent/outfits", json={"brief": BRIEF | {"needs": "tall"}, "garments": WARDROBE, "said": "goth", "context": context})
+    prompts = fake_ask(monkeypatch, *([Wishes(wants=[], refuses=["neon"])] if "wishes" in calls else []),
+                       *([Seen(show="", cold=False, covers=[])] if "seen" in calls else []), ALL_LOOKS, NeedsCheck(looks=[]))
+    needs = context if context.startswith("show") else "tall"
+    api.post("/api/agent/outfits", json={"brief": BRIEF | {"needs": needs}, "garments": WARDROBE, "said": "goth", "context": context})
     assert stages_called(prompts) == calls
+
+
+LAYERED = [garment("t", "top", "tee"), garment("h", "top", "zip hoodie"), garment("b", "bottom"), garment("b2", "bottom"),
+           garment("j", "outerwear", "denim jacket"), garment("s", "shoes")]
+
+
+@pytest.mark.parametrize("seen, more, worn", [
+    ({}, {}, set()),
+    ({"cold": True}, {}, {"j"}),                                    # a coat comes off indoors; a hoodie doesn't
+    ({"show": ""}, {}, {"h", "j"}),                                 # they want nothing shown, whatever it listed
+    ({}, {"must_wear": ["j"]}, {"j"}),                              # their own choice
+    ({}, {"brief": BRIEF | {"wants": ["hoodie"]}}, {"h"}),
+    ({"covers": ["t", "h", "j"]}, {}, {"t", "h"})])                 # no top shows it, so it must be one of these
+def test_what_hides_the_part_they_want_to_show_is_taken_out_first(api, monkeypatch, seen, more, worn):
+    """A small model looked at the tee and called an outfit right, with a jacket over the tee."""
+    must = more.get("must_wear", [])
+    look = outfits(outfit("t", "b", "s", *must), outfit("t", "b2", "s", *must))
+    prompts = fake_ask(monkeypatch, Seen(**{"show": "arms", "cold": False, "covers": ["h", "j"]} | seen), look, NeedsCheck(looks=[]),
+                       look, NeedsCheck(looks=[]))
+    body = {"brief": BRIEF, "garments": LAYERED, "said": "goth", "context": "show muscles"} | more
+    res = api.post("/api/agent/outfits", json=body).json()
+    asked, wardrobe = prompts[0][1][0], prompts[1][1][0].split("warmth)\n")[1]
+    assert {row.split("|")[0] for row in wardrobe.splitlines()} == {"t", "b", "b2", "s"} | worn
+    assert "show muscles" in asked and "s|shoes" not in asked   # shoes hide nothing anyone asks about
+    assert res["outfits"] and ("closest you own" in res["note"]) is ("t" in worn)
 
 
 def test_outfits_come_even_when_the_added_words_could_not_be_read(api, monkeypatch):
@@ -1069,12 +1100,12 @@ def test_outfits_come_even_when_the_added_words_could_not_be_read(api, monkeypat
     monkeypatch.setattr(Run, "ask", ask)
     body = {"brief": BRIEF | {"refuses": ["neon"]}, "garments": [*WARDROBE, garment("n", "top", "neon top")], "context": "no jeans"}
     assert len(api.post("/api/agent/outfits", json=body).json()["outfits"]) == 2
-    assert {s["step"] for s in api.get("/api/agent/trace").json()["steps"]} == {"wishes-skipped", "needs-skipped"}
+    assert {s["step"] for s in api.get("/api/agent/trace").json()["steps"]} == {"wishes-skipped", "seen-skipped", "needs-skipped"}
 
 
 def test_reading_the_added_words_never_takes_the_time_to_pick_clothes(api, monkeypatch):
     async def ask(self, stage, contents, schema, system, timeout_s=15, models=None, careful=False):
-        if stage == "wishes":
+        if stage in ("wishes", "seen"):
             await asyncio.sleep(3)   # every small model times out, one after the other
         return ALL_LOOKS if schema is OutfitSet else NeedsCheck(looks=[]) if schema is NeedsCheck else Wishes(wants=[], refuses=[])
 
@@ -1082,7 +1113,7 @@ def test_reading_the_added_words_never_takes_the_time_to_pick_clothes(api, monke
     monkeypatch.setattr(dress_graph, "READ_S", .01, raising=False)
     res = api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": WARDROBE, "context": "no jeans"})
     assert len(res.json()["outfits"]) == 2
-    assert {s["step"] for s in api.get("/api/agent/trace").json()["steps"]} == {"wishes-skipped"}
+    assert {s["step"] for s in api.get("/api/agent/trace").json()["steps"]} == {"wishes-skipped", "seen-skipped"}
 
 
 def test_a_refused_piece_is_worn_only_when_nothing_else_is_left_and_it_says_so(api, monkeypatch):
@@ -1372,8 +1403,8 @@ def test_outfits_that_could_not_be_checked_never_replace_checked_ones(api, monke
     flag = NeedsCheck.model_validate({"looks": [{"outfit": 1, "reason": "hides", "against": ["b"], "lacks": []}]})
     queue = [outfits(outfit("t", "b", "s"), outfit("t", "b2", "s")), flag, outfits(outfit("t", "b"))]
 
-    async def ask(self, *_, **__):
-        if not queue:   # the check of the repaired outfits
+    async def ask(self, stage, *_, **__):
+        if stage == "seen" or not queue:   # the check of the repaired outfits
             raise harness.AgentError("busy", 503)
         return queue.pop(0)
 
@@ -2236,13 +2267,15 @@ def test_only_outfit_building_uses_the_scarce_model(api, monkeypatch):
         slow.extend([stage] * bool(careful))
         if schema is Wishes:
             return Wishes(wants=[], refuses=["jeans"])
+        if schema is Seen:
+            return Seen(show="", cold=False, covers=[])
         return ALL_LOOKS if schema is OutfitSet else NeedsCheck.model_validate(
             {"looks": [{"outfit": 1, "reason": "no", "against": ["b"], "lacks": []}]})
 
     monkeypatch.setattr(Run, "ask", ask)
     api.post("/api/agent/outfits", json={"brief": BRIEF, "garments": WARDROBE, "context": "no jeans"})
     assert chains == {"compose": settings.agent_dress_models, "repair": settings.agent_dress_models, "needs": None,
-                      "wishes": None}
+                      "wishes": None, "seen": None}
     assert slow == ["compose"]   # the one step worth a longer think
 
 

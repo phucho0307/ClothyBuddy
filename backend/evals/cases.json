@@ -2263,6 +2263,177 @@
     "at_least": 2
    },
    {
+    "name": "show muscles, many layers",
+    "said": "y2k showing muscle",
+    "context": "show muscles",
+    "wear": "men",
+    "brief": {
+     "style": "y2k menswear",
+     "month": "December 2026",
+     "summary": "",
+     "palette": [],
+     "rules": [
+      {
+       "kind": "garment",
+       "text": "oversized graphic tees"
+      },
+      {
+       "kind": "garment",
+       "text": "baggy cargo pants"
+      },
+      {
+       "kind": "fabric",
+       "text": "shiny nylon jackets"
+      },
+      {
+       "kind": "silhouette",
+       "text": "relaxed voluminous layers"
+      }
+     ]
+    },
+    "garments": [
+     {
+      "id": "t1",
+      "category": "top",
+      "type": "crew neck t-shirt",
+      "colour": "white",
+      "fabric": "cotton jersey",
+      "detail": "crew neck, short sleeves, boxy cut",
+      "fit": "regular",
+      "warmth": "light"
+     },
+     {
+      "id": "o2",
+      "category": "outerwear",
+      "type": "biker jacket",
+      "colour": "black",
+      "fabric": "leather",
+      "detail": "asymmetric zip, wide lapels, silver hardware",
+      "fit": "regular",
+      "warmth": "medium"
+     },
+     {
+      "id": "b3",
+      "category": "bottom",
+      "type": "slim jeans",
+      "colour": "light blue",
+      "fabric": "denim",
+      "detail": "mid rise, light wash, full length",
+      "fit": "fitted",
+      "warmth": "medium"
+     },
+     {
+      "id": "t4",
+      "category": "top",
+      "type": "zip-up hoodie",
+      "colour": "grey",
+      "fabric": "cotton fleece",
+      "detail": "hood, full zip, long sleeves, kangaroo pocket",
+      "fit": "regular",
+      "warmth": "medium"
+     },
+     {
+      "id": "t5",
+      "category": "top",
+      "type": "striped long sleeve top",
+      "colour": "navy and white",
+      "fabric": "cotton jersey",
+      "detail": "boat neck, long sleeves, horizontal stripes",
+      "fit": "regular",
+      "warmth": "light"
+     },
+     {
+      "id": "b6",
+      "category": "bottom",
+      "type": "wide-leg trousers",
+      "colour": "black",
+      "fabric": "wool blend",
+      "detail": "high rise, pressed crease",
+      "fit": "loose",
+      "warmth": "medium"
+     },
+     {
+      "id": "b7",
+      "category": "bottom",
+      "type": "cargo trousers",
+      "colour": "olive green",
+      "fabric": "cotton twill",
+      "detail": "cargo pockets, drawstring hems, mid rise",
+      "fit": "regular",
+      "warmth": "medium"
+     },
+     {
+      "id": "o8",
+      "category": "outerwear",
+      "type": "denim trucker jacket",
+      "colour": "blue",
+      "fabric": "denim",
+      "detail": "collar, button front, chest pockets",
+      "fit": "regular",
+      "warmth": "medium"
+     },
+     {
+      "id": "o9",
+      "category": "outerwear",
+      "type": "track jacket",
+      "colour": "black",
+      "fabric": "polyester",
+      "detail": "stand collar, zip front, white side stripes on sleeves",
+      "fit": "regular",
+      "warmth": "medium"
+     },
+     {
+      "id": "t10",
+      "category": "top",
+      "type": "plaid flannel shirt",
+      "colour": "red and black",
+      "fabric": "cotton flannel",
+      "detail": "collar, long sleeves, buffalo check",
+      "fit": "regular",
+      "warmth": "medium"
+     },
+     {
+      "id": "t11",
+      "category": "top",
+      "type": "short sleeve button-up shirt",
+      "colour": "yellow",
+      "fabric": "cotton",
+      "detail": "collar, short sleeves, gingham check",
+      "fit": "regular",
+      "warmth": "light"
+     },
+     {
+      "id": "s12",
+      "category": "shoes",
+      "type": "low-top sneakers",
+      "colour": "white",
+      "fabric": "leather",
+      "detail": "lace-up",
+      "fit": "none",
+      "warmth": "light"
+     },
+     {
+      "id": "s13",
+      "category": "shoes",
+      "type": "running shoe",
+      "colour": "grey",
+      "fabric": "mesh",
+      "detail": "white sole, lace-up",
+      "fit": "none",
+      "warmth": "light"
+     }
+    ],
+    "must_not": [
+     "t5",
+     "t4",
+     "t10",
+     "o2",
+     "o8",
+     "o9"
+    ],
+    "at_least": 3
+   },
+   {
     "name": "business, only sweatpants left",
     "said": "professional business man, no jeans",
     "context": "",

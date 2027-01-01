@@ -83,6 +83,14 @@ class Wishes(BaseModel):
     refuses: Refuses
 
 
+class Seen(BaseModel):
+    """What they want to show, and the clothes that would hide it."""
+    show: str = Field(description="The parts of their body they want seen, each by its plain name, comma separated. "
+                                  "Empty when they ask to show nothing")
+    cold: bool = Field(description="Whether SAID, NEEDS or the OCCASION mention cold, freezing, snow, rain or winter")
+    covers: list[str] = Field(description="Ids of every garment that hides any of those parts. Empty when show is")
+
+
 class NeverWorn(BaseModel):
     # Two small questions, not one list: asked for a list, a small model gave "pants" one time and seven kinds the next.
     line: int = Field(description="Number of the line that names it")

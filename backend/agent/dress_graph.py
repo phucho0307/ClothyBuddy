@@ -3,12 +3,13 @@
     (read ->) fit -> compose -> check -> (repair ->) finish -> score
 
 It sees the wardrobe, so it has no web access and no checkpointer: its state
-lives only for the length of one request. Read runs only when the person added words
-of their own under the brief: a small model picks out the pieces they name.
+lives only for the length of one request. Read asks small models only about words that nobody
+read yet: which pieces they name, and which of their clothes would hide what they want to show.
 
 Fit and score are code, matching words with garment labels. Fit takes out what the person refuses,
-so no later step has to work for it to stay out, then what the style avoids, and sends the model the
-closest of the rest. Score puts the outfits that follow the brief best first.
+so no later step has to work for it to stay out, then what hides the part they want to show and what the
+style avoids, and sends the model the closest of the rest. Score puts the outfits that follow the brief
+best first.
 
 A small model leaves the trousers or shoes out when none suit the occasion. Check adds the closest they
 own and asks the model whether another suits better, and a note names the piece they lack.
@@ -215,6 +216,7 @@ class State(TypedDict, total=False):
     req: ComposeRequest      # with the wardrobe trimmed by fit
     prompt: str
     result: OutfitSet
+    hides: set[str]          # clothes that hide what they want to show
     problems: list[str]
     against: dict[frozenset, tuple[str, str]] | None   # outfits against the needs -> (fix, reason);
                                                        # None when that check could not run
@@ -232,17 +234,26 @@ class State(TypedDict, total=False):
 
 async def read(state: State) -> State:
     """What they typed under the brief since the gate read their first text ("no jeans", "neon is fine")
-    counts like that text, and outranks it. What they never wear is ruled out too, as the oldest wish of all."""
-    req = state["req"]
+    counts like that text, and outranks it. What they never wear is ruled out too, as the oldest wish of all.
+    What hides the part they want to show is found here once, for every outfit."""
+    req, run = state["req"], state["run"]
     brief = refusing(req)
-    if req.context and req.context != brief.needs:
+
+    async def ask(stage, question):
         try:
-            new = await asyncio.wait_for(stages.wishes(state["run"], req.context), READ_S)
-            brief = brief.model_copy(update={"wants": _still(brief.wants, new.refuses) + new.wants,
-                                             "refuses": _still(brief.refuses, new.wants) + new.refuses})
+            return await asyncio.wait_for(question, READ_S)
         except (AgentError, TimeoutError):
-            state["run"].skipped("wishes")   # the model that picks the clothes reads the text too
-    return {"req": req.model_copy(update={"brief": brief})}
+            run.skipped(stage)   # the model that picks the clothes reads the text too
+
+    added = bool(req.context) and req.context != brief.needs
+    new, hides = await asyncio.gather(
+        ask("wishes", stages.wishes(run, req.context)) if added else asyncio.sleep(0),
+        # The gate writes what they want to show first, so without it there is nothing to ask.
+        ask("seen", stages.hiding(run, req)) if added or req.context.startswith("show ") else asyncio.sleep(0))
+    if new:
+        brief = brief.model_copy(update={"wants": _still(brief.wants, new.refuses) + new.wants,
+                                         "refuses": _still(brief.refuses, new.wants) + new.refuses})
+    return {"req": req.model_copy(update={"brief": brief}), "hides": hides or set()}
 
 
 async def fit(state: State) -> State:
@@ -254,9 +265,10 @@ async def fit(state: State) -> State:
     req, fixed = req.model_copy(update={"must_wear": must}), {g.category for g in owned if g.id in must}
 
     # What they rule out goes first, by code: no later step has to work for it to stay out. Then what
-    # the style avoids.
+    # hides the part they want to show, and what the style avoids.
     refused, asked, want = _refused(req), _asked(req), _split(req.brief.rules)[0]
-    kept = _without(_without(owned, refused, fixed), _avoided(req), fixed)
+    hides = state["hides"] - {*must, *asked}
+    kept = _without(_without(_without(owned, refused, fixed), hides, fixed), _avoided(req), fixed)
     if not want:
         random.shuffle(kept)   # nothing makes a piece the closest: don't offer the same ones every time
     # What they must wear and ask for first, then the best matches, capped per category.
@@ -281,7 +293,7 @@ async def fit(state: State) -> State:
               + listed("RULED OUT, BUT NO OUTFIT IS POSSIBLE WITHOUT ONE, SO USE IT", forced) + "\n"
               f"BRIEF: {req.brief.style}\n{req.brief.summary}\n{rules}\n\n"
               f"GARMENTS {stages.GARMENTS}\n{wardrobe}")
-    return {"req": req, "prompt": prompt, "notes": notes, "owned": owned,
+    return {"req": req, "prompt": prompt, "notes": notes, "owned": owned, "hides": hides,
             "unowned": [p for p in req.brief.wants if _names([p]) and not any(_named(g, _names([p]), fit=True) for g in owned)],
             "off_style": bool(want) and max(_match(owned, [*want, words(req.brief.style) or {""}])) < .5}
 
@@ -475,7 +487,8 @@ async def finish(state: State) -> State:
     # the same clothes.
     sure = [o for o in best if not getattr(o, "guess", None)]
     rest = [o for o in best if getattr(o, "guess", None) and not any({*o.item_ids} - o.guess <= {*s.item_ids} for s in sure)]
-    return {"result": OutfitSet(outfits=sure + rest[:max(0, OUTFITS - len(sure))]), "unmet": not fine, "notes": notes}
+    return {"result": OutfitSet(outfits=sure + rest[:max(0, OUTFITS - len(sure))]), "notes": notes,
+            "unmet": not fine or all(state["hides"] & {*o.item_ids} for o in good)}
 
 
 async def score(state: State) -> State:

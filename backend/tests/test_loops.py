@@ -14,7 +14,7 @@ from PIL import Image
 
 from agent import dress_graph, harness, knowledge, photos, plan, stages, store, style_graph
 from agent.harness import AgentError, Run
-from agent.schemas import ComposeRequest, GateVerdict, NeedsCheck, OutfitSet, PlanRequest, PlanSet, Wishes
+from agent.schemas import ComposeRequest, GateVerdict, NeedsCheck, OutfitSet, PlanRequest, PlanSet, Seen, Wishes
 from tests.conftest import make_image_bytes
 from tests.test_agent import BRIEF, PAGES, draft, isolated, rule, strong  # noqa: F401 (fixture)
 
@@ -199,8 +199,9 @@ def possible(garments, must):
 @given(garments=wardrobes, needs=st.sampled_from(["", "show my arms"]), said=st.sampled_from(["", "goth, no jeans"]),
        refuses=st.sampled_from([[], ["red"]]), wants=st.sampled_from([[], ["black"], ["shoes"]]), data=st.data(),
        pressed=st.lists(ids, max_size=5), never=st.sampled_from([[], ["red"]]),
-       added=st.sampled_from([BUSY, Wishes(wants=[], refuses=[]), Wishes(wants=[], refuses=["red"]), Wishes(wants=["red"], refuses=[])]))
-def test_there_are_always_outfits_that_follow_the_person_or_say_why_not(garments, needs, said, refuses, wants, pressed, never, added, data):
+       added=st.sampled_from([BUSY, Wishes(wants=[], refuses=[]), Wishes(wants=[], refuses=["red"]), Wishes(wants=["red"], refuses=[])]),
+       seen=st.one_of(st.just(BUSY), st.builds(Seen, show=st.sampled_from(["", "arms"]), cold=st.booleans(), covers=st.lists(ids, max_size=5))))
+def test_there_are_always_outfits_that_follow_the_person_or_say_why_not(garments, needs, said, refuses, wants, pressed, never, added, seen, data):
     with pytest.MonkeyPatch.context() as mp:
         req = ComposeRequest.model_validate({"brief": BRIEF | {"refuses": refuses, "wants": wants}, "garments": garments,
                                              "context": needs, "said": said, "must_wear": pressed, "never": never})
@@ -216,17 +217,24 @@ def test_there_are_always_outfits_that_follow_the_person_or_say_why_not(garments
         red = {g["id"] for g in garments if refuses and g["colour"] == "red"} - {*must}
         needed = not possible([g for g in garments if g["id"] not in red], must)   # none without a refused piece
         asked = {g["id"] for g in garments if g["id"] not in red and {g["colour"], g["category"]} & {*wants}}
+        # What hides the part they want seen, but for a coat in the cold and what they chose themselves.
+        kinds = {g["id"]: g["category"] for g in garments}
+        hides = set() if not needs or seen is BUSY or not seen.show else {
+            i for i in seen.covers if i in kinds and not (seen.cold and kinds[i] == "outerwear")
+            and kinds[i] not in ("shoes", "accessory")} - {*must} - asked
+        if not possible([g for g in garments if g["id"] not in red | hides], must):
+            hides = set()   # they own nothing that shows it
         first, down = [], []
 
         def script(stage):
-            if stage == "wishes":
-                return added
+            if stage in ("wishes", "seen"):
+                return added if stage == "wishes" else seen
             some = [checks, checks] if stage == "needs" else [sensible(garments, must), sensible(garments, must), anything]
             out = data.draw(st.one_of(*some, st.just(BUSY)), label=stage)
             if stage == "compose":
                 down.append(out is BUSY)
                 first.extend([] if out is BUSY or needed else [
-                    o for o in out.outfits if finished(o.item_ids, [g for g in garments if g["id"] not in red], must)])
+                    o for o in out.outfits if finished(o.item_ids, [g for g in garments if g["id"] not in red | hides], must)])
             return out
 
         calls = play(mp, script)
@@ -237,7 +245,8 @@ def test_there_are_always_outfits_that_follow_the_person_or_say_why_not(garments
             return
         res = asyncio.run(dress_graph.dress(req))
         made = res.outfits
-        assert len(calls) <= 5
+        assert len(calls) <= 6
+        assert not hides & {i for o in made for i in o.item_ids}, "hid what they want to show"
         assert 1 <= len(made) <= 3 and len({frozenset(o.item_ids) for o in made}) == len(made)
         assert not stages.outfit_problems(OutfitSet(outfits=made), req.model_copy(update={"must_wear": must}))
         assert bool(res.error) == down[0] == ("simple picks without AI" in res.note)
