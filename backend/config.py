@@ -18,8 +18,12 @@ class Settings(BaseSettings):
     # picking outfits needs more.
     agent_tag_models: list[str] = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
     # Putting outfits together needs the most taste and few calls, so the best free model goes first
-    # (20 free requests a day; a dressing takes 1 or 2).
-    agent_dress_models: list[str] = ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
+    # (20 free requests a day; a dressing takes 1 or 2). It often doesn't answer, so open models follow. Those with
+    # @cf/ run on Cloudflare's free daily allowance, and are left out without its keys.
+    agent_dress_models: list[str] = [
+        "gemini-4-hydrogen", "@cf/qwen/qwen3.8-27b", "gemini-3.5-flash-lite", "@cf/google/gemma-4-26b-a4b-it",
+        "gemini-3.1-flash-lite", "@cf/openai/gpt-oss-120b",
+    ]
     agent_image_model: str = "gemini-3.1-flash-lite-image"
     # Knowledge store: vectors for public web text only.
     embed_model: str = "gemini-embedding-001"

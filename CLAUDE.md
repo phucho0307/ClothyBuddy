@@ -26,9 +26,9 @@ npm test
 
 `backend/.env`, read once at start through `backend/config.py`:
 
-- `GEMINI_API_KEY`: every text and vision call.
+- `GEMINI_API_KEY`: every text and vision call, except when an open model on Cloudflare picks the outfits (`agent_dress_models`).
 - `TAVILY_API_KEY`: web search. Without it a new style gets no rules, and the brief says why; the agent never guesses.
-- `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`: free pictures, about 75 a day with FLUX.2 klein 4B. `CLOUDFLARE_IMAGE_MODEL` can name FLUX.2 dev instead: sharper, about 4 a day. Without the keys Gemini draws, which needs billing. The pieces worth buying are always drawn here, with klein, or not at all.
+- `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`: free pictures, about 75 a day with FLUX.2 klein 4B. `CLOUDFLARE_IMAGE_MODEL` can name FLUX.2 dev instead: sharper, about 4 a day. Without the keys Gemini draws, which needs billing. The pieces worth buying are always drawn here, with klein, or not at all. The same free day pays for the open models that pick outfits when Gemini's best doesn't answer.
 - `MODAL_URL` + `MODAL_KEY` + `MODAL_SECRET`: when set, Qwen-Image-2.1-Turbo on a rented GPU draws instead, about $0.11 for 3 pictures. Its licence allows testing, not a public app.
 - `AGENT_DAILY_USD`: spend cap per day.
 
@@ -36,12 +36,12 @@ npm test
 
 `backend/agent/`:
 
-- `style_graph.py`: LangGraph that researches a style. Junk guard, gate (style / open / vague / nonsense / unsafe), one question via `interrupt`, then search, store, retrieve, check, one follow-up search, and once the same for a wider style. "Surprise me", or leaving it to us in any language, skips all that: `stages.surprise` gives the outfits ideas instead.
+- `style_graph.py`: LangGraph that researches a style. Junk guard, gate (style / open / vague / nonsense / unsafe), one question via `interrupt`, then search, store, retrieve, check, one follow-up search, and once the same for a wider style. Beside it `shoot` looks up how the style is photographed (places, poses, camera, mood), which `stages.render` draws from. "Surprise me", or leaving it to us in any language, skips all that: `stages.surprise` gives the outfits ideas instead.
 - `dress_graph.py`: LangGraph that builds outfits. Read the words added under the brief, filter the wardrobe (code takes out what the person refuses or never wears, skirts and dresses for menswear, and what a small model says would hide the part they want to show), compose, check (code adds the closest trousers or shoes a model left out; a model also checks the person's needs, which outrank the brief), one repair, score. `must_wear` is in every outfit; `note` says why they aren't quite what was asked. No checkpointer.
 - `plan.py`: a week of events (work 9–5, leg day...) and the wardrobe in, one outfit per event out, in one call. Code checks that tops and bottoms aren't worn two days running, and dresses what the model left out.
 - `suggest.py`: up to 3 pieces worth buying, once the outfits are on screen. One call, checked by code, then each drawn from words. When it fails, nothing is said.
 - `stages.py`: the prompts, the code that checks what models return, and drawing. `photos.py` first cuts each garment out of its photo, because a drawing copies any face it is shown.
-- `knowledge.py`: chunking, embeddings and retrieval over public pages (sqlite-vec). `store.py`: SQLite for briefs, aliases, rule feedback, daily spend and content-free traces. `schemas.py`: typed contracts.
+- `knowledge.py`: chunking, embeddings and retrieval over public pages (sqlite-vec). `store.py`: SQLite for briefs, how styles are photographed, aliases, rule feedback, daily spend and content-free traces. `schemas.py`: typed contracts.
 - `harness.py`: `Run`, which wraps every model, embedding, search and picture call.
 
 `backend/modal_app.py`: the drawing server that runs on Modal, apart from the app. It also cuts the person out of their photo, and puts right the big head and short legs of a phone held too close (`straighten`), and brings the body to what the person measured (`to_size`). A change there needs a deploy; a new model in `copy_models`, a `modal run` first.

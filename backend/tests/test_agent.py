@@ -19,7 +19,7 @@ from PIL import Image
 from agent import dress_graph, harness, knowledge, photos, plan, stages, store, style_graph, suggest
 from agent.harness import AgentError, Run
 from agent.schemas import (Boxes, ComposeRequest, DraftBrief, FinishedSet, GarmentTags, GateVerdict, NeedsCheck, NeverList, OutfitSet,
-                           PlanEvent, PlanRequest, PlanSet, Seen, ToBuyList, Wishes)
+                           PlanEvent, PlanRequest, PlanSet, Seen, Shoot, Shot, ToBuyList, Wishes)
 from config import settings
 from main import app
 from routers.agent import _until_left, limiter
@@ -49,6 +49,10 @@ def isolated(tmp_path, monkeypatch):
     harness._failed.clear()
     fake_embed(monkeypatch)
 
+    async def nothing(run, style):
+        return None
+    monkeypatch.setattr(stages, "shoot", nothing)   # only the tests about photos of a style look for them
+
 
 @pytest.fixture
 def api():
@@ -57,7 +61,7 @@ def api():
 
 # --- Fakes -----------------------------------------------------------------
 
-REAL_EMBED, REAL_ASK = Run.embed, Run.ask
+REAL_EMBED, REAL_ASK, REAL_SHOOT = Run.embed, Run.ask, stages.shoot
 
 
 def fake_embed(monkeypatch):
@@ -503,15 +507,117 @@ def test_someone_who_does_not_mind_after_the_question_either_is_surprised(api, m
     assert out[-1]["brief"]["style"] == stages.SURPRISE
 
 
+# --- How a style is photographed -------------------------------------------
+
+POSING = [{"title": "P", "url": "https://p.com/1", "text": "## Poses\nLean on a cemetery gate, hands loose, in dim light with a hard flash from the camera."}]
+GOTH_SHOTS = Shoot(shots=[
+    Shot(place="an old cemetery, iron gate and crooked stones, light from the left", pose="They lean on the gate, both hands loose. "),
+    Shot(place="a cathedral aisle, tall candles, light from the right", pose="They walk slowly, hands by their sides"),
+    Shot(place="a foggy lane, bare trees, light from behind", pose="They stand tall, one hand on a hip")],
+    camera="hard flash, cold colours", mood="distant and proud")
+
+
+def look_for_photos(monkeypatch, answer, fashion=PAGES):
+    """The style graph with its step for photos. Returns (queries, prompts of that step)."""
+    queries, read = [], []
+
+    async def search(self, query):
+        queries.append(query)
+        found = POSING if "poses" in query else fashion
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    async def ask(self, stage, contents, schema, system, timeout_s=15, models=None, careful=False):
+        if stage != "shoot":
+            return is_style("goth").model_copy(update={"body": "broad shoulders"}) if stage == "gate" else strong()
+        read.append("\n".join(contents))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(Run, "search", search)
+    monkeypatch.setattr(Run, "ask", ask)
+    monkeypatch.setattr(stages, "shoot", REAL_SHOOT)
+    return queries, read
+
+
+def test_research_also_learns_how_a_style_is_photographed(api, monkeypatch):
+    queries, read = look_for_photos(monkeypatch, GOTH_SHOTS)
+    out = events(api.post("/api/agent/brief", json={"style": "goth for my broad shoulders"}))[-1]
+    posing = [q for q in queries if "poses" in q]
+    assert len(out["brief"]["rules"]) == 4 and len(queries) == 3 and len(posing) == 1
+    assert "goth" in posing[0] and "cemetery gate" in read[0]
+    assert not any("shoulders" in text for text in queries + read)   # theirs, and never searched for
+    assert [s.place for s in store.get_shoot("Goth").shots] == [s.place for s in GOTH_SHOTS.shots]
+    events(api.post("/api/agent/brief", json={"style": "goth for my broad shoulders"}))
+    assert len(queries) == 3   # the brief and the photos are both known now
+
+
+def test_a_brief_saved_before_photos_were_looked_up_gets_them_once(api, monkeypatch):
+    fake_ask(monkeypatch, is_style("goth"), strong())
+    fake_search(monkeypatch, PAGES[:2], PAGES[2:])
+    saved = events(api.post("/api/agent/brief", json={"style": "goth"}))[-1]["brief"]
+    queries, read = look_for_photos(monkeypatch, GOTH_SHOTS)
+    for _ in range(2):
+        assert events(api.post("/api/agent/brief", json={"style": "goth"}))[-1]["brief"] == saved
+    assert len(queries) == len(read) == 1 and "poses" in queries[0]
+
+
+@pytest.mark.parametrize("answer", [AgentError("busy", 503), Shoot(shots=[], camera="", mood="")])
+def test_outfits_never_wait_on_photos_that_cannot_be_found(api, monkeypatch, answer):
+    look_for_photos(monkeypatch, answer)
+    out = events(api.post("/api/agent/brief", json={"style": "goth"}))[-1]
+    assert len(out["brief"]["rules"]) == 4 and store.get_shoot("goth") is None
+
+
+def test_photos_that_take_too_long_are_given_up(api, monkeypatch):
+    look_for_photos(monkeypatch, GOTH_SHOTS)
+
+    async def slow(run, style):
+        await asyncio.sleep(60)
+    monkeypatch.setattr(stages, "shoot", slow)
+    monkeypatch.setattr(style_graph, "SHOOT_S", .05)
+    assert len(events(api.post("/api/agent/brief", json={"style": "goth"}))[-1]["brief"]["rules"]) == 4
+
+
+def test_ideas_that_would_spoil_the_picture_are_left_out(monkeypatch):
+    """A pose that touches a necklace puts one in the picture, and nobody said they wear it."""
+    bad = ["They sit on a tomb, hands on knees", "They hold a black rose", "They touch their silver necklace",
+           "They stand with both hands on the lapels of their blazer", "They tug at the hem of their open shirt", " "]
+    good = GOTH_SHOTS.shots[0]
+    look_for_photos(monkeypatch, GOTH_SHOTS.model_copy(update={"shots": [*(Shot(place="a crypt", pose=p) for p in bad), good]}))
+    found = asyncio.run(stages.shoot(Run("t", 9), "goth"))
+    assert [s.pose for s in found.shots] == [good.pose.strip(" .")]
+
+
+def test_a_picture_follows_how_its_style_is_photographed(monkeypatch):
+    fake_modal(monkeypatch)
+    fake_find(monkeypatch, scene="a sunny beach", poses=["They jump"])
+    store.put_shoot("goth", "January 2027", GOTH_SHOTS)
+    seen, photo, places = fake_draw(monkeypatch), (make_image_bytes(), "image/jpeg"), []
+    for _ in range(3):
+        asyncio.run(stages.render(photo, [photo], "Goth", "coat"))
+        drawn = next(s for s in GOTH_SHOTS.shots if s.place in seen["prompt"])
+        assert drawn.pose.strip(" .") in seen["prompt"]   # the pose that goes with that place
+        assert seen["prompt"].startswith("hard flash, cold colours") and "distant and proud" in seen["prompt"]
+        assert "beach" not in seen["prompt"] and "jump" not in seen["prompt"]
+        places.append(drawn.place)
+    assert len(set(places)) == 3   # outfits side by side are not all in one place
+    asyncio.run(stages.render(photo, [photo], "preppy", "coat"))
+    assert "a sunny beach" in seen["prompt"]   # nothing known: as before
+
+
 def test_a_fallback_fits_the_budget_with_room_for_retries(api, monkeypatch):
-    """The longest run: two styles, two rounds each."""
+    """The longest run: two styles, two rounds each, and how each is photographed."""
+    monkeypatch.setattr(stages, "shoot", REAL_SHOOT)
     weak = draft(rule("Velvet coat", *VELVET), follow_up="more")
     answers, runs = [niche(), weak, weak, weak, strong()], []
 
-    async def ask(self, *_, **__):
+    async def ask(self, stage, *_, **__):
         self._admit()
         runs.append(self)
-        return answers.pop(0)
+        return GOTH_SHOTS if stage == "shoot" else answers.pop(0)
 
     async def search(self, query):
         self._admit()
@@ -525,7 +631,7 @@ def test_a_fallback_fits_the_budget_with_room_for_retries(api, monkeypatch):
         monkeypatch.setattr(Run, name, fake)
     out = events(api.post("/api/agent/brief", json={"style": "brunch w her parents"}))
     assert out[-1]["brief"]["style"] == "smart casual"
-    assert runs[0].calls == 19 and runs[0].max_calls - runs[0].calls >= 6
+    assert runs[0].calls == 23 and runs[0].max_calls - runs[0].calls >= 6
 
 
 def test_a_style_nobody_writes_about_still_gets_dressed(api, monkeypatch):
@@ -2041,6 +2147,24 @@ def test_the_drawing_is_told_where_a_bag_goes(monkeypatch):
     assert "navy tee (image 2); black tote, hanging from one shoulder (image 3); white sneakers (image 4)" in seen["prompt"]
 
 
+@pytest.mark.parametrize("said, drawn", [
+    ("Under the navy sweater, collar out, sleeves pushed up", "Under the navy sweater, collar out"),
+    ("Tucked into chinos with the collar open and sleeves rolled once.", "Tucked into chinos, with the collar open"),
+    ("Cuffs turned up over the sweater", ""), ("Tucked in, collar showing", "Tucked in, collar showing")])
+def test_hidden_sleeves_are_not_drawn(monkeypatch, said, drawn):
+    """Told how the sleeves of a shirt under a sweater are worn, the drawing once made the sweater a vest to show them."""
+    photo = make_image_bytes(), "image/jpeg"
+
+    async def ask(self, *_, **__):
+        return Boxes(boxes=[{"photo": 1, "box_2d": [], "worn": said, "covered_by": 2},
+                            {"photo": 2, "box_2d": [], "worn": "Over the shirt, sleeves pushed up", "covered_by": 0}])
+
+    monkeypatch.setattr(Run, "ask", ask)
+    seen = fake_draw(monkeypatch)
+    asyncio.run(stages.render(None, [photo] * 2, "old money", "white shirt; navy sweater"))
+    assert f"white shirt{drawn and ', ' + drawn} (image 1); navy sweater, Over the shirt, sleeves pushed up (image 2)" in seen["prompt"]
+
+
 @pytest.mark.parametrize("named", [["They roll their shoulders by the rack.", "They walk in, towel in hand", "They rest one foot on a bench. "], [" "], []])
 def test_three_outfits_in_a_row_stand_in_three_ways(monkeypatch, named):
     """In poses that suit the style; the ready ones are for when none is named."""
@@ -2280,7 +2404,7 @@ def test_the_best_model_gets_two_tries_of_a_minute_and_the_others_still_get_thei
     async def call(self, model, contents, config, timeout_s):
         self._admit()
         asked.append((model, timeout_s))
-        if model != settings.agent_dress_models[-1]:   # silent until its time is up
+        if model != "gemini-3.5-flash-lite":   # silent until its time is up
             clock[0] += timeout_s
             raise harness.ModelDown("TimeoutError")
         return SimpleNamespace(text=answers[config.response_schema], candidates=None, prompt_feedback=None, usage_metadata=None)
@@ -2291,13 +2415,16 @@ def test_the_best_model_gets_two_tries_of_a_minute_and_the_others_still_get_thei
     monkeypatch.setattr(harness.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(harness.asyncio, "sleep", sleep)
     monkeypatch.setattr(Run, "_call", call)
+    monkeypatch.setattr(Run, "_call_cloudflare", call)
+    monkeypatch.setattr(settings, "cloudflare_account_id", "acct")
+    monkeypatch.setattr(settings, "cloudflare_api_token", "tok")
     made = asyncio.run(pick())
     assert asked == list(zip(["gemini-4-hydrogen", *settings.agent_dress_models], seconds))
     assert not made.error   # a model picked them, not code
 
 
 def test_a_model_that_keeps_failing_is_not_waited_for_in_the_next_steps(monkeypatch):
-    clock, answer, (best, small) = [1000.0], '{"outfits": []}', settings.agent_dress_models[:2]
+    clock, answer, best, small = [1000.0], '{"outfits": []}', "gemini-4-hydrogen", "gemini-3.5-flash-lite"
     monkeypatch.setattr(settings, "agent_daily_usd", 99)
     monkeypatch.setattr(harness.time, "monotonic", lambda: clock[0])
 
@@ -2335,6 +2462,60 @@ def test_outfits_go_on_with_a_small_model_when_the_best_is_used_up(monkeypatch):
     used = fake_gemini(monkeypatch, api_error(429, "Quota exceeded: GenerateRequestsPerDay"), '{"outfits": []}')
     asyncio.run(Run("t", 9, 10_000_000).ask("s", ["x"], OutfitSet, "", models=settings.agent_dress_models))
     assert [m for m, _ in used] == ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+
+
+def fake_open_models(monkeypatch, *replies):
+    """Cloudflare's text models. A reply is the text it writes, or (status, body)."""
+    queue, sent = list(replies), []
+
+    async def post(self, url, headers, json):
+        sent.append(json | {"url": url})
+        reply = queue.pop(0)
+        status, body = reply if isinstance(reply, tuple) else (200, {
+            "choices": [{"message": {"content": reply}}], "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 0}})
+        return httpx.Response(status, json=body)
+
+    monkeypatch.setattr(settings, "cloudflare_account_id", "acct")
+    monkeypatch.setattr(settings, "cloudflare_api_token", "tok")
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    return sent
+
+
+def pick_outfits(run=None):
+    return asyncio.run((run or Run("t", 12, 10_000_000)).ask(
+        "s", ["WARDROBE"], OutfitSet, "STYLIST", models=settings.agent_dress_models, careful=60))
+
+
+def test_an_open_model_picks_when_the_best_does_not_answer(monkeypatch):
+    google = fake_gemini(monkeypatch, SdkTimeout(), SdkTimeout())
+    sent, run = fake_open_models(monkeypatch, '{"outfits": []}'), Run("t", 12, 10_000_000)
+    assert pick_outfits(run).outfits == []
+    assert [m for m, _ in google] == ["gemini-4-hydrogen"] * 2 and [s["model"] for s in sent] == ["@cf/qwen/qwen3.8-27b"]
+    system, user = (m["content"] for m in sent[0]["messages"])
+    assert system.startswith("STYLIST") and '"item_ids"' in system and user == "WARDROBE"
+    assert sent[0]["max_tokens"] >= 4000   # left out, it stops in the middle of the outfits
+    assert run.usd == pytest.approx(harness.TEXT_PRICES["@cf/qwen/qwen3.8-27b"][0])
+
+
+@pytest.mark.parametrize("failure", [
+    (429, {"errors": [{"code": 4006, "message": "you have used up your daily free allocation of 10,000 neurons"}]}),
+    (403, {"errors": [{"code": 5018, "message": "no"}]}), (200, {"odd": 1}), (200, {"choices": [{"message": {"content": {"odd": 1}}}]}), (502, {}), "not json"])
+def test_outfits_go_on_with_google_when_cloudflare_cannot(monkeypatch, failure):
+    spent = api_error(429, "Quota exceeded: GenerateRequestsPerDay")
+    google = fake_gemini(monkeypatch, spent, '{"outfits": []}')
+    fake_open_models(monkeypatch, *[failure] * 4)
+    assert pick_outfits().outfits == []
+    assert [m for m, _ in google] == ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+
+
+def test_cloudflares_used_up_day_is_remembered(monkeypatch):
+    used_up = 429, {"errors": [{"code": 4006, "message": "you have used up your daily free allocation of 10,000 neurons"}]}
+    monkeypatch.setattr(settings, "agent_dress_models", ["@cf/qwen/qwen3.8-27b", "gemini-3.5-flash-lite"])
+    monkeypatch.setattr(settings, "agent_daily_usd", 99)
+    fake_gemini(monkeypatch, *['{"outfits": []}'] * 2)
+    sent = fake_open_models(monkeypatch, used_up)
+    pick_outfits(), pick_outfits()
+    assert len(sent) == 1
 
 
 def test_photos_never_use_up_the_scarce_model():

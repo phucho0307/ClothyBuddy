@@ -8,6 +8,7 @@ trace table, never content.
 
 import asyncio
 import base64
+import json
 import logging
 import re
 import time
@@ -29,10 +30,14 @@ log = logging.getLogger("agent")
 T = TypeVar("T", bound=BaseModel)
 
 # USD per 1M tokens (input, output). https://ai.google.dev/gemini-api/docs/pricing
+# https://developers.cloudflare.com/workers-ai/platform/pricing/
 TEXT_PRICES = {
     "gemini-4-hydrogen": (1.50, 7.50),
     "gemini-3.1-flash-lite": (0.25, 1.50),
     "gemini-3.5-flash-lite": (0.30, 2.50),
+    "@cf/qwen/qwen3.8-27b": (0.45, 3.20),
+    "@cf/google/gemma-4-26b-a4b-it": (0.10, 0.30),
+    "@cf/openai/gpt-oss-120b": (0.35, 0.75),
 }
 IMAGE_PRICES = {  # USD per 1K image
     "gemini-3.1-flash-lite-image": 0.0336,
@@ -221,11 +226,44 @@ class Run:
         except Exception as exc:  # the SDK's transport errors differ between versions
             raise ModelDown(type(exc).__name__) from exc
 
+    async def _call_cloudflare(self, model: str, contents: list[str], config, timeout_s: int):
+        """The same for an open model on Cloudflare, which gets words only. Its answer comes back in Google's shape."""
+        self._admit()
+        shape = config.response_schema.model_json_schema()
+        less = {"reasoning_effort": "low"} if "gpt-oss" in model else {"chat_template_kwargs": {"enable_thinking": False}}
+        try:
+            async with httpx.AsyncClient(timeout=timeout_s) as http:
+                res = await http.post(
+                    f"https://api.cloudflare.com/client/v4/accounts/{settings.cloudflare_account_id}/ai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {settings.cloudflare_api_token}"},
+                    json={"model": model, "max_tokens": 6000, "temperature": 0.7, **less,
+                          "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "schema": shape}},
+                          "messages": [   # the shape again in words, because that is where the fields are explained
+                              {"role": "system", "content": f"{config.system_instruction}\nAnswer with JSON only, in exactly "
+                                                            f"this shape: {json.dumps(shape)}"},
+                              {"role": "user", "content": "\n".join(contents)}]},
+                )
+        except httpx.HTTPError as exc:
+            raise ModelDown(type(exc).__name__) from exc
+        if res.status_code != 200:   # 4006: the day's free allowance is gone
+            used_up = re.search(r'"code":\s*4006\b', res.text)
+            raise ModelDown(USED_UP if used_up else f"HTTP {res.status_code}", res.status_code)
+        try:
+            reply = res.json()
+            text, use = reply["choices"][0]["message"]["content"], reply.get("usage") or {}
+            return types.GenerateContentResponse(
+                candidates=[types.Candidate(content=types.Content(parts=[types.Part(text=text)]))],
+                usage_metadata=types.GenerateContentResponseUsageMetadata(
+                    prompt_token_count=use.get("prompt_tokens"), candidates_token_count=use.get("completion_tokens")))
+        except (ValueError, LookupError, TypeError) as exc:
+            raise ModelDown("odd reply") from exc
+
     async def ask(self, stage: str, contents: list, schema: type[T], system: str, timeout_s: int = 15,
                   models: list[str] | None = None, careful: int = 0) -> T:
         """Get one schema-valid answer, moving to the next model on failure. The best model gets two tries
         first. `careful`: the seconds each of them gets instead, to think a level more."""
-        chain, failures = sorted(models or settings.agent_text_models, key=_resting), 0
+        chain, failures = sorted((m for m in models or settings.agent_text_models
+                                  if has_cloudflare() or not m.startswith("@cf/")), key=_resting), 0
         while failures < len(chain):
             alive = [m for m in chain if time.monotonic() - _used_up.get(m, -USED_UP_S) >= USED_UP_S]
             if not alive:
@@ -239,7 +277,8 @@ class Run:
                 thinking_config=_thinking(model, bool(careful)),
             )
             try:
-                res = await self._call(model, contents, config, careful if careful and best else timeout_s)
+                call = self._call_cloudflare if model.startswith("@cf/") else self._call
+                res = await call(model, contents, config, careful if careful and best else timeout_s)
             except ModelDown as exc:
                 log.warning("%s/%s model=%s failed: %s", self.name, stage, model, exc)
                 if str(exc) == BAD_KEY:

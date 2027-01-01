@@ -1,7 +1,7 @@
 """Server-side state for the agent, all in one SQLite file.
 
-Only public or anonymous data is written here: style briefs, which typed text
-maps to which style, per-call traces (counts and cost, never content), rule
+Only public or anonymous data is written here: style briefs, how each style is
+photographed, which typed text maps to which style, per-call traces (counts and cost, never content), rule
 feedback counts and a daily spend total. Web chunks live in knowledge.py.
 Nothing about a user: no photos, wardrobe tags, IPs or identifiers.
 """
@@ -10,11 +10,12 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
-from agent.schemas import StyleBrief
+from agent.schemas import Shoot, StyleBrief
 from config import settings
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS briefs (key TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS shoots (style TEXT PRIMARY KEY, month TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS spend (day TEXT PRIMARY KEY, usd REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS aliases (typed TEXT PRIMARY KEY, style TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS feedback (
@@ -61,6 +62,18 @@ def put_brief(brief: StyleBrief) -> None:
     with closing(connect()) as db, db:
         db.execute("INSERT OR REPLACE INTO briefs VALUES (?, ?)",
                    (_key(brief.style, brief.month), brief.model_dump_json()))
+
+
+def get_shoot(style: str, month: str | None = None) -> Shoot | None:
+    """How the style is photographed. With a month, only if that is when it was looked up."""
+    with closing(connect()) as db:
+        row = db.execute("SELECT body FROM shoots WHERE style = ? AND month = coalesce(?, month)", (norm(style), month)).fetchone()
+    return Shoot.model_validate_json(row[0]) if row else None
+
+
+def put_shoot(style: str, month: str, shoot: Shoot) -> None:
+    with closing(connect()) as db, db:
+        db.execute("INSERT OR REPLACE INTO shoots VALUES (?, ?, ?)", (norm(style), month, shoot.model_dump_json()))
 
 
 def get_alias(typed: str) -> str | None:

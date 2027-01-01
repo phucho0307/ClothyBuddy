@@ -1,7 +1,10 @@
 """Style graph: what the user typed -> a verified style brief.
 
     guard -> alias -> gate -> (clarify -> gate) -> lookup -> research -> check -> (more -> check) -> finish
+                                                          -> shoot
 
+shoot runs beside research, or alone when the brief is saved and this is not: it looks up how the style is photographed,
+for the drawing. It is a bonus that nothing waits long for, and no rule comes from it.
 "Surprise me", or leaving it to us in any words, ends at the gate: there is nothing to research, and what they rule out
 goes along. So does an answer that is still vague.
 A style too few sites cover goes back to lookup once, as the wider style it belongs to. When that
@@ -38,7 +41,8 @@ from config import settings
 PAUSE_MINUTES = 15
 MAX_RULES = 12
 MAX_SHORTCUT_WORDS = 5   # longer texts never repeat, and may say something personal
-MAX_CALLS = 26           # the gate, then two styles of two rounds each is 19; the rest is for retries
+MAX_CALLS = 32           # the gate, then two styles of two rounds each, with photos, is 23; the rest is for retries
+SHOOT_S = 25
 NOTHING = DraftBrief(summary="", palette=[], rules=[], follow_up_query="").model_dump()
 
 
@@ -62,6 +66,7 @@ class State(TypedDict, total=False):
     round: int
     sources: list[dict]
     draft: dict
+    ready: dict       # a saved brief that only waits for how its style is photographed
     best: dict        # {"draft", "sources", "confirmed"} of the stronger round
     brief: dict
 
@@ -135,13 +140,26 @@ async def clarify(state: State) -> State:
 
 
 async def lookup(state: State) -> Command:
+    photos = ["shoot"] if settings.tavily_api_key and not store.get_shoot(state["style"], state["month"]) else []
     if cached := store.get_brief(state["style"], state["month"]):
-        brief = cached.model_copy(update={"rules": _rank(cached.style, cached.rules), **state.get("mine", {})})
-        return Command(goto=END, update={"brief": brief.model_dump()})
+        brief = cached.model_copy(update={"rules": _rank(cached.style, cached.rules), **state.get("mine", {})}).model_dump()
+        return Command(goto="shoot", update={"ready": brief}) if photos else Command(goto=END, update={"brief": brief})
     if not settings.tavily_api_key:
         return _bare(state, state["style"], state["mine"] | {
             "note": "Web search isn’t set up: add TAVILY_API_KEY to backend/.env. Until then, these follow your own words."})
-    return Command(goto="research")
+    return Command(goto=["research", *photos])
+
+
+async def shoot(state: State, runtime: Runtime[Ctx]) -> State:
+    if "ready" in state:   # else the research beside it does the talking
+        _step("Practising poses in the mirror")
+    try:
+        found = await asyncio.wait_for(stages.shoot(runtime.context.run, state["style"]), SHOOT_S)
+        if found:
+            store.put_shoot(state["style"], state["month"], found)
+    except (AgentError, TimeoutError):   # the drawing then thinks of a place and a pose by itself
+        runtime.context.run.skipped("shoot")
+    return {"brief": state["ready"]} if "ready" in state else {}
 
 
 def _widen(state: State) -> Command:
@@ -252,8 +270,8 @@ async def finish(state: State) -> Command:
 def _build():
     g = StateGraph(State, context_schema=Ctx)
     for name, node in [("guard", guard), ("alias", alias), ("gate", gate), ("clarify", clarify),
-                       ("lookup", lookup), ("research", research), ("check", check), ("more", more),
-                       ("finish", finish)]:
+                       ("lookup", lookup), ("research", research), ("shoot", shoot), ("check", check),
+                       ("more", more), ("finish", finish)]:
         g.add_node(name, node)
     g.add_edge(START, "guard")
     g.add_edge("guard", "alias")

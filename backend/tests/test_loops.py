@@ -16,7 +16,7 @@ from agent import dress_graph, harness, knowledge, photos, plan, stages, store, 
 from agent.harness import AgentError, Run
 from agent.schemas import ComposeRequest, FinishedSet, GateVerdict, NeedsCheck, OutfitSet, PlanRequest, PlanSet, Seen, Wishes
 from tests.conftest import make_image_bytes
-from tests.test_agent import BRIEF, PAGES, draft, isolated, rule, strong  # noqa: F401 (fixture)
+from tests.test_agent import BRIEF, GOTH_SHOTS, PAGES, REAL_SHOOT, draft, isolated, rule, strong  # noqa: F401 (fixture)
 
 many = fuzz(max_examples=int(os.environ.get("FUZZ", 100)), deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
 BUSY = AgentError("busy", 503)
@@ -78,7 +78,8 @@ def test_style_loop_always_ends_well(data):
         with knowledge._connect() as db, store.connect() as db2:   # every example starts with nothing saved
             db.execute("DELETE FROM chunks")
             db.commit()
-            db2.executescript("DELETE FROM briefs; DELETE FROM aliases;")
+            db2.executescript("DELETE FROM briefs; DELETE FROM aliases; DELETE FROM shoots;")
+        mp.setattr(stages, "shoot", REAL_SHOOT)
         style_graph._saver.storage.clear()   # an example Hypothesis abandons midway leaves its paused run
         style_graph._paused.clear()
         showable = []   # rounds that were already good enough to show
@@ -89,6 +90,8 @@ def test_style_loop_always_ends_well(data):
                 out = data.draw(st.one_of(gates, gates, gates, st.just(BUSY)), label="gate")
                 unread.append(out is BUSY)
                 return out
+            if stage == "shoot":
+                return data.draw(st.sampled_from([GOTH_SHOTS, GOTH_SHOTS, GOTH_SHOTS.model_copy(update={"shots": []}), BUSY]), label=stage)
             out = data.draw(st.one_of(drafts, drafts, st.just(BUSY)), label=stage)
             if out is not BUSY:
                 showable.append(len(out.rules) >= stages.CONFIRMED_TO_SHOW and all_pages[0])
@@ -103,7 +106,7 @@ def test_style_loop_always_ends_well(data):
             out = data.draw(st.sampled_from([PAGES, PAGES, PAGES, PAGES[:1], [], BUSY]), label="search")
             if out is BUSY:
                 raise BUSY
-            all_pages[0] = all_pages[0] or out is PAGES
+            all_pages[0] = all_pages[0] or (out is PAGES and "poses" not in query)
             return out
 
         mp.setattr(Run, "search", search)
@@ -121,7 +124,7 @@ def test_style_loop_always_ends_well(data):
         assert sum(e["type"] == "question" for e in got) <= 1
         styles = 1 + sum("Trying" in e.get("text", "") for e in got)   # a wider one is tried once at most
         assert styles <= 2 and calls.count("gate") <= 2
-        assert calls.count("extract") <= 2 * styles and len(searches) <= 3 * styles
+        assert calls.count("extract") <= 2 * styles and len(searches) <= 4 * styles and calls.count("shoot") <= styles
         assert not style_graph._saver.storage and not style_graph._paused   # nothing left in memory
         assert ends[0]["type"] == "brief" or not any(showable), "had a confirmed brief, returned an error"
         assert (ends[0]["type"] == "brief" and bool(ends[0]["brief"]["error"])) == any(unread)

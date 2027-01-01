@@ -166,6 +166,18 @@ class StyleBrief(BaseModel):
     verified: bool = False
 
 
+class Shot(BaseModel):
+    place: str
+    pose: str
+
+
+class Shoot(BaseModel):
+    """How a style is usually photographed, from public pages about it. Only the drawing uses it."""
+    camera: str   # first, because the places take their light from it
+    mood: str
+    shots: list[Shot]
+
+
 class BriefRequest(BaseModel):
     style: str = Field(min_length=1, max_length=300)   # one emoji is one character
     wear: Wear = "both"
@@ -317,6 +329,7 @@ class ToBuyList(BaseModel):
 class Box(BaseModel):
     photo: int = Field(description="Photo number")
     box_2d: list[int] = Field(description="ymin, xmin, ymax, xmax of the garment, each from 0 to 1000")
+    covered_by: int = Field(0, description="Photo number of the garment worn on top of this one, whose sleeves hide its own; 0 if none")
     worn: str = Field("", description="How they wear it with the others")
 
 

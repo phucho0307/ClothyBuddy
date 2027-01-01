@@ -56,6 +56,12 @@ high-waisted low-rise baggy boxy draped pleated ruffled distressed vintage
 """.split())
 
 
+# Words of someone explaining how to take a picture.
+PHOTO = re.compile(
+    r"\b(pos(?:e|es|ing)|photo\w*|shoot\w*|camera|flash|film|lens|light\w*|lit|backdrop|background|location|setting|stand\w*|"
+    r"lean\w*|walk\w*|gaze|expression|mood|hands?|pocket\w*|hips?|shoulder|angle|candid|grain\w*)\b", re.I)
+
+
 def _connect() -> sqlite3.Connection:
     db = sqlite3.connect(settings.agent_db_path, timeout=5)
     db.enable_load_extension(True)
@@ -152,6 +158,12 @@ def best_chunks(markdown: str) -> list[str]:
     scored = [(len(terms(c)), i, c) for i, c in enumerate(chunk(markdown))]
     top = sorted((s for s in scored if s[0]), key=lambda s: (-s[0], s[1]))[:EMBED_PER_PAGE]
     return [c for _, _, c in sorted(top, key=lambda s: s[1])]
+
+
+def photo_notes(markdown: str) -> str:
+    """The parts of a page that say most about taking a picture. Empty when none does."""
+    scored = [(len({w.lower() for w in PHOTO.findall(c)}), -i, c) for i, c in enumerate(chunk(markdown))]
+    return "\n".join(c for n, _, c in sorted(scored, reverse=True)[:PER_PAGE] if n > 1)
 
 
 async def ingest(run: Run, style: str, pages: list[dict]) -> int:
