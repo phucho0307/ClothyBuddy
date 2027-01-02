@@ -28,13 +28,13 @@ describe('Their photo at its best', () => {
     await lookUp(user)
     await waitFor(() => expect(drawn).toEqual([9, 9, 9]))
     expect(asked).toEqual([3])
-    await user.click((await screen.findAllByRole('button', { name: /^Redraw/ }))[0])
+    await user.click((await screen.findAllByRole('button', { name: /^New picture/ }))[0])
     await waitFor(() => expect(drawn).toHaveLength(4))
     expect(await best()).toBe('better me')
     expect((await me()).image.buf.byteLength).toBe(3)   // theirs is left as it is
     unmount()
     render(<App />)
-    await user.click((await screen.findAllByRole('button', { name: /^Redraw/ }))[0])
+    await user.click((await screen.findAllByRole('button', { name: /^New picture/ }))[0])
     await waitFor(() => expect(drawn).toEqual([9, 9, 9, 9, 9]))
     expect(asked).toEqual([3])
   })
@@ -59,7 +59,7 @@ describe('Their photo at its best', () => {
     expect(asked).toEqual([3])
     expect(screen.queryByText('Busy.')).toBeNull()
     routes.portrait = works
-    await user.click((await screen.findAllByRole('button', { name: /^Redraw/ }))[0])
+    await user.click((await screen.findAllByRole('button', { name: /^New picture/ }))[0])
     await waitFor(() => expect(drawn).toEqual([3, 3, 3, 9]))
   })
 

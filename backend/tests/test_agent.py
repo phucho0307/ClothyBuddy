@@ -19,7 +19,7 @@ from PIL import Image
 from agent import dress_graph, harness, knowledge, photos, plan, stages, store, style_graph, suggest
 from agent.harness import AgentError, Run
 from agent.schemas import (Boxes, ComposeRequest, DraftBrief, FinishedSet, GarmentTags, GateVerdict, NeedsCheck, NeverList, OutfitSet,
-                           PlanEvent, PlanRequest, PlanSet, Seen, Shoot, Shot, ToBuyList, Wishes)
+                           PlanEvent, PlanRequest, PlanSet, Seen, SuggestRequest, Shoot, Shot, ToBuyList, Weighing, Wishes)
 from config import settings
 from main import app
 from routers.agent import _until_left, limiter
@@ -88,6 +88,8 @@ def fake_ask(monkeypatch, *answers):
             return Wishes(wants=[], refuses=[])   # only the tests about it care
         if stage == "seen" and not (queue and isinstance(queue[0], Seen)):
             return Seen(show="", cold=False, covers=[])
+        if stage == "weigh":   # everything is worn all the time
+            return Weighing(show=[], pieces=[weighed(row) for row in contents[0].split("look)\n")[1].splitlines()])
         prompts.append((stage, contents))
         if isinstance(answer := queue.pop(0), Exception):
             raise answer
@@ -95,6 +97,11 @@ def fake_ask(monkeypatch, *answers):
 
     monkeypatch.setattr(Run, "ask", ask)
     return prompts
+
+
+def weighed(row, wear="most weeks", hides=(), limits=""):
+    """A verdict on a piece, as it stands in the prompt."""
+    return {"piece": row.split("|")[0], "wear": wear, "hides": list(hides), "limits": limits}
 
 
 def fake_search(monkeypatch, *batches):
@@ -1204,6 +1211,20 @@ def test_what_hides_the_part_they_want_to_show_is_taken_out_first(api, monkeypat
     assert res["outfits"] and ("closest you own" in res["note"]) is ("t" in worn)
 
 
+@pytest.mark.parametrize("rule, own, said", [
+    ("Denim jacket", [], "No denim jacket, because it would hide what you want to show."),
+    ("Denim jacket", [garment("j2", "outerwear", "sleeveless denim jacket")], ""),   # this one is fine
+    ("Velvet cape", [], "")])   # they have none to leave out
+def test_it_says_what_the_style_has_and_they_will_not_wear(api, monkeypatch, rule, own, said):
+    """The brief showed "denim jacket", they own one, and no outfit had it, without a word."""
+    clothes = [*WARDROBE, garment("j", "outerwear", "denim jacket"), garment("h", "top", "hoodie"), *own]
+    look = outfits(outfit("t", "b", "s"), outfit("t", "b2", "s"))
+    fake_ask(monkeypatch, Seen(show="arms", cold=False, covers=["h", "j"]), look, NeedsCheck(looks=[]), look, NeedsCheck(looks=[]))
+    brief = BRIEF | {"rules": [{"kind": "garment", "text": rule}]}
+    res = api.post("/api/agent/outfits", json={"brief": brief, "garments": clothes, "said": "indie", "context": "show muscles"}).json()
+    assert ("would hide" in res["note"]) is bool(said) and said in res["note"]
+
+
 def test_outfits_come_even_when_the_added_words_could_not_be_read(api, monkeypatch):
     async def ask(self, stage, contents, schema, system, timeout_s=15, models=None, careful=False):
         if stage != "compose":
@@ -2270,8 +2291,9 @@ def test_the_gpu_wakes_while_the_outfits_are_being_chosen(api, monkeypatch):
 
 # --- What to buy -----------------------------------------------------------
 
-def to_buy(category, name, *goes_with, fabric="", look="flat"):
-    return {"category": category, "name": name, "fabric": fabric, "why": "Dressier.", "goes_with": list(goes_with), "look": look}
+def to_buy(category, name, *goes_with, fabric="", look="flat", instead="", why="Dressier."):
+    return {"category": category, "name": name, "fabric": fabric, "why": why, "goes_with": list(goes_with or ("t", "b", "b2")),
+            "look": look, "instead": instead}
 
 
 def advise(api, monkeypatch, *pieces, pictures=(), brief=BRIEF, garments=WARDROBE, **more):
@@ -2300,12 +2322,12 @@ def test_advice_comes_in_words_first_then_a_drawing_of_each(api, monkeypatch):
     monkeypatch.setattr(settings, "cloudflare_image_model", "@cf/the-sharp-one")
     long = [garment("top-0001-abcdef", "top"), garment("top-0002-abcdef", "bottom")]   # a model sees them cut short
     (said, first, second), [(stage, [prompt])], drawn = advise(
-        api, monkeypatch, to_buy("shoes", "black lace-up boots", "top-0001", "top-0009", look="a pair of boots."),
-        to_buy("accessory", "silver choker"), pictures=[real_picture(), real_picture()], garments=long,
+        api, monkeypatch, to_buy("shoes", "black lace-up boots", "top-0001", "top-0009", "top-0002", look="a pair of boots."),
+        to_buy("accessory", "silver choker", "top-0001", "top-0002"), pictures=[real_picture(), real_picture()], garments=long,
         said="goth pls", context="show muscles", note="No boots yet.")
     assert said == {"type": "pieces", "pieces": [
-        {"name": "black lace-up boots", "why": "Dressier.", "goes_with": ["top-0001-abcdef"]},
-        {"name": "silver choker", "why": "Dressier.", "goes_with": []}]}
+        {"name": "black lace-up boots", "why": "Dressier.", "goes_with": ["top-0001-abcdef", "top-0002-abcdef"], "wear": "most weeks", "limits": ""},
+        {"name": "silver choker", "why": "Dressier.", "goes_with": ["top-0001-abcdef", "top-0002-abcdef"], "wear": "most weeks", "limits": ""}]}
     assert [(e["type"], e["piece"], e["mime"]) for e in (first, second)] == [("picture", 0, "image/jpeg"), ("picture", 1, "image/jpeg")]
     assert max(Image.open(io.BytesIO(base64.b64decode(first["image"]))).size) == 800   # light enough to keep on a phone
     assert stage == "suggest" and all(t in prompt for t in ("goth pls", "show muscles", "leather boots", "No boots yet.", "top-0002|"))
@@ -2319,11 +2341,84 @@ def test_advice_is_new_to_them_and_not_what_they_or_the_style_rule_out(api, monk
     own = [garment("t", "top"), garment("b", "bottom"), garment("s", "shoes") | {"type": "ankle boots", "colour": "black", "fabric": "leather"}]
     brief = BRIEF | {"rules": [{"kind": "avoid", "text": "neon colours", "sources": [0, 1]}], "refuses": ["wool"]}
     [said], _, _ = advise(api, monkeypatch, to_buy("shoes", "black leather boots"), to_buy("outerwear", "wool overcoat"),
-                          to_buy("top", "neon mesh top"), to_buy("accessory", "silver choker", "t", "t", "x"),
+                          to_buy("top", "neon mesh top"), to_buy("accessory", "silver choker", "t", "t", "b", "x"),
                           to_buy("accessory", "silver ring"), to_buy("outerwear", "long velvet coat"),
                           to_buy("shoes", "platform sandals"), to_buy("bottom", "lace skirt"), brief=brief, garments=own)
     assert [p["name"] for p in said["pieces"]] == ["silver choker", "long velvet coat", "platform sandals"]
-    assert said["pieces"][0]["goes_with"] == ["t"]
+    assert said["pieces"][0]["goes_with"] == ["t", "b"]
+
+
+@pytest.mark.parametrize("piece, kept", [
+    (to_buy("outerwear", "velvet blazer", "b", "s"), False),           # one piece of clothing: shoes don't count
+    (to_buy("shoes", "lace-up boots", "b", "b2"), True),               # the tops go without saying, and were not said
+    (to_buy("top", "mesh top", "b", "b2", "s"), True),
+    (to_buy("top", "mesh top", "b", "s"), False),                      # for one outfit only, and they have more trousers
+    (to_buy("bottom", "wool trousers", "t"), True),                    # the only top they own
+    (to_buy("onepiece", "maxi dress", "s"), True),
+    (to_buy("shoes", "loafers", "t", "b", "b2", instead="s"), False),  # what they own does the job
+    (to_buy("shoes", "loafers", "t", "b", "b2", instead="none"), True)])
+def test_only_what_earns_its_place_is_worth_buying(api, monkeypatch, piece, kept):
+    [said], _, _ = advise(api, monkeypatch, piece)
+    assert [p["name"] for p in said["pieces"]] == [piece["name"]] * kept
+
+
+@pytest.mark.parametrize("why, said", [
+    ("You need this essential velvet layer.", ""), ("A must-have for goth.", ""), ("It completes your look.", ""),
+    ("Adds the silver this style is known for.", "Adds the silver this style is known for."),
+    ("Keeps your feet dry. You need it.", "Keeps your feet dry.")])
+def test_advice_never_says_they_need_it(api, monkeypatch, why, said):
+    [event], _, _ = advise(api, monkeypatch, to_buy("shoes", "lace-up boots", why=why))
+    assert event["pieces"][0]["why"] == said
+
+
+VERDICTS = {   # of a friend who has seen what people buy and never wear
+    "velvet blazer": {"wear": "now and then", "hides": ["arms", "chest"], "limits": "Too shiny for every day"}, "rib tank": {},
+    "gold platforms": {"wear": "once or twice a year"}, "plain trainers": {}, "red loafers": {"wear": "now and then"}}
+
+
+@pytest.mark.parametrize("show, left", [
+    ([], ["rib tank", "plain trainers", "velvet blazer"]),             # what is worn most comes first, one of each kind
+    (["arms"], ["rib tank", "plain trainers"]),                        # asked for muscles, they were told to buy a velvet blazer
+    (["legs"], ["rib tank", "plain trainers", "velvet blazer"])       # it hides another part
+])
+def test_each_piece_is_weighed_by_someone_who_did_not_suggest_it(api, monkeypatch, show, left):
+    """Whoever suggests a piece says it is for every week."""
+    pieces, asked = [to_buy("outerwear" if "blazer" in n else "top" if "tank" in n else "shoes", n, look="long sleeves") for n in VERDICTS], []
+
+    async def ask(self, stage, contents, *_, **__):
+        if stage == "suggest":
+            return ToBuyList.model_validate({"pieces": pieces})
+        asked.append(contents[0])
+        rows = contents[0].split("look)\n")[1].splitlines()
+        return Weighing.model_validate({"show": show, "pieces": [weighed(r, **VERDICTS[r.split("|")[2]]) for r in reversed(rows)]})
+
+    monkeypatch.setattr(Run, "ask", ask)
+    body = {"brief": BRIEF, "garments": WARDROBE, "outfits": [outfit("t", "b")], "context": "show muscles"}
+    [said] = events(api.post("/api/agent/suggest", json=body))
+    assert [p["name"] for p in said["pieces"]] == left
+    assert "show muscles" in asked[0] and "|velvet blazer|long sleeves" in asked[0]
+    if "velvet blazer" in left:
+        assert (said["pieces"][-1]["wear"], said["pieces"][-1]["limits"]) == ("now and then", "Too shiny for every day")
+
+
+def test_a_rare_piece_is_fine_when_they_asked_for_it():
+    for wants, left in (["platforms"], ["gold platforms"]), ([], []):
+        rare = Weighing.model_validate({"show": [], "pieces": [weighed("p1|", "once or twice a year"), weighed("p7|")]})   # it made up one
+        run = SimpleNamespace(ask=lambda *_, rare=rare: asyncio.sleep(0, rare))
+        req = SuggestRequest.model_validate({"brief": BRIEF | {"wants": wants}, "garments": WARDROBE, "outfits": [outfit("t", "b")]})
+        piece = ToBuyList.model_validate({"pieces": [to_buy("shoes", "gold platforms")]}).pieces
+        assert [p.name for p, _ in asyncio.run(suggest._weigh(run, piece, req))] == left
+
+
+def test_without_a_second_opinion_there_is_no_advice(api, monkeypatch):
+    async def ask(self, stage, *_, **__):
+        if stage == "suggest":
+            return ToBuyList.model_validate({"pieces": [to_buy("shoes", "plain trainers")]})
+        raise AgentError("The AI is busy.", 503)
+
+    monkeypatch.setattr(Run, "ask", ask)
+    res = api.post("/api/agent/suggest", json={"brief": BRIEF, "garments": WARDROBE, "outfits": [outfit("t", "b")]})
+    assert events(res) == [{"type": "error", "message": "The AI is busy."}]
 
 
 @pytest.mark.parametrize("name, fabric, new", [

@@ -117,7 +117,7 @@ describe('a search', () => {
     await lookUp(user)
     await screen.findByAltText('Night walk')
     routes.outfits = () => reply({ outfits: [{ ...NIGHT, name: 'Day walk' }] })
-    await press('Redo')
+    await press('New outfits')
     await screen.findByAltText('Day walk')
     await press('Undo')
     expect(await screen.findByAltText('Night walk')).toBeInTheDocument()
@@ -145,7 +145,7 @@ describe('a search', () => {
     await screen.findByAltText('Night walk')
     const [wait, go] = later()
     routes.outfits = async () => { await wait; return reply({ outfits: [NIGHT] }) }
-    await press('Redo')
+    await press('New outfits')
     await press('Clothy Buddy')
     expect(screen.getByRole('button', { name: 'Goth' })).toBeDisabled()
     go()

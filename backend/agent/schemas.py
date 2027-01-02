@@ -313,15 +313,40 @@ class ToBuy(BaseModel):
     category: Category
     name: str = Field(description="What a shop would call it, 2 to 5 words: colour, fabric if it matters, type")
     fabric: str = Field(description="What it is mostly made of")
-    why: str = Field(description="What it does for these outfits that their own clothes can't, said to the person "
-                                 "(\"you\") in plain everyday words, one sentence under 12 words")
-    goes_with: list[str] = Field(description="Ids of 2 or 3 garments they own that they would wear it with")
+    instead: str = Field(description="Id of a garment they own that already does this job in these outfits, so that they can do "
+                                     "without buying. Empty when none does")
+    goes_with: list[str] = Field(description="Ids of every garment they own that it looks good with, up to 10: tops, trousers and "
+                                             "shoes alike")
+    why: str = Field(description="When they would wear it and with what: the weather or place, and what goes under, over or beside "
+                                 "it. One plain sentence under 12 words, said to the person (\"you\"). No praise, and never that "
+                                 "they need it")
     look: str = Field(description="It as an object, for someone who will draw it: colour, fabric, cut, details and how "
                                   "it lies, both shoes of a pair. Never a body or a background. Under 25 words")
 
 
 class ToBuyList(BaseModel):
     pieces: list[ToBuy]
+
+
+Part = Literal["arms", "chest", "back", "waist", "legs", "neck"]
+
+
+class Weighed(BaseModel):
+    """A piece as someone who did not suggest it sees it: whoever did calls a velvet blazer something for every week."""
+    piece: str = Field(description="Its id")
+    hides: list[Part] = Field(description="Parts of the body nobody can make out while it is worn: under its sleeves, or under "
+                                          "loose, thick or stiff cloth. Not what thin, close cloth follows. Trousers and "
+                                          "skirts: only legs. Empty for shoes and accessories")
+    limits: str = Field(description="What keeps it in the wardrobe on most days: its colour, shine, print, shape, care or "
+                                    "weather, under 8 words. Empty when nothing does")
+    wear: Literal["most weeks", "now and then", "once or twice a year"]
+
+
+class Weighing(BaseModel):
+    pieces: list[Weighed]
+    show: list[Part] = Field(description="Parts of their own body that SAID or NEEDS ask in so many words to have seen, or what is "
+                                         "on them, such as a tattoo. Muscles or a build: arms, chest and back. Empty when they "
+                                         "only name a style, a place, plans or weather")
 
 
 # --- Drawing ---------------------------------------------------------------

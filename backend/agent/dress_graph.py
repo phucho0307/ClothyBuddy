@@ -223,6 +223,7 @@ class State(TypedDict, total=False):
     prompt: str
     result: OutfitSet
     hides: set[str]          # clothes that hide what they want to show
+    off: str                 # which of those the brief names, for the person to read
     problems: list[str]
     against: dict[frozenset, tuple[str, str]] | None   # outfits against the needs -> (fix, reason);
                                                        # None when that check could not run
@@ -285,6 +286,10 @@ async def fit(state: State) -> State:
     trimmed = [g for category in dict.fromkeys(g.category for g in kept)
                for g in _varied([g for g in kept if g.category == category], must)[:MAX_PER_CATEGORY]]
     req = req.model_copy(update={"garments": trimmed})
+    # The brief names a denim jacket, they own one, and no outfit will have it: that wants a word.
+    pieces, left = _split([r for r in req.brief.rules if r.kind == "garment"])[0], hides - refused - {g.id for g in kept}
+    fits = [[g for g in owned if _match([g], [r]) == [1]] for r in pieces]
+    off = dict.fromkeys(g.type for fit in fits if {g.id for g in fit} <= left for g in fit)
 
     forced = [g for g in trimmed if g.id in refused]
     if forced:
@@ -304,6 +309,7 @@ async def fit(state: State) -> State:
               f"{req.brief.summary}\n{rules}\n{stages.surprise(req)}\n"
               f"GARMENTS {stages.GARMENTS}\n{wardrobe}")
     return {"req": req, "prompt": prompt, "notes": notes, "owned": owned, "hides": hides,
+            "off": f"No {' or '.join(off)}, because it would hide what you want to show." if off else "",
             "unowned": [p for p in req.brief.wants if _names([p]) and not any(_named(g, _names([p]), fit=True) for g in owned)],
             "off_style": bool(want) and max(_match(owned, [*want, words(req.brief.style) or {""}])) < .5}
 
@@ -526,7 +532,7 @@ async def score(state: State) -> State:
         best.append(min(pool, key=lambda o: sum(worn[i] for i in core[id(o)]) / len(core[id(o)])))
         pool.remove(best[-1])
         worn.update(core[id(best[-1])])
-    return {"outfits": Dressed(outfits=best, note=_note(state), error=state.get("error", ""))}
+    return {"outfits": Dressed(outfits=best, note=" ".join(filter(None, [_note(state), state.get("off")])), error=state.get("error", ""))}
 
 
 def _note(state: State) -> str:

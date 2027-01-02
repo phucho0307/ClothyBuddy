@@ -47,10 +47,10 @@ describe('clothes every outfit has to include', () => {
     expect(musts()).toEqual(['black trousers'])
     expect(asked()).toHaveLength(1)   // pictures are few: nothing is made again until they say so
 
-    await press('Redo')
+    await press('New outfits')
     await waitFor(() => expect(asked()).toHaveLength(2))
     expect(asked()[1].must_wear).toEqual(['b'])
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Redo' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New outfits' })).toBeEnabled())
 
     cleanup()   // the page is loaded again
     render(<App />)
@@ -124,7 +124,7 @@ describe('clothes every outfit has to include', () => {
     render(<App />)
     await screen.findByAltText('Night walk')
     expect(musts()).toEqual(['black trousers'])
-    await press('Redo')
+    await press('New outfits')
     await waitFor(() => expect(asked().at(-1).must_wear).toEqual(['b']))
   })
 
@@ -138,7 +138,7 @@ describe('clothes every outfit has to include', () => {
     cleanup()
     render(<App />)
     await screen.findByAltText('Night walk')
-    await press('Redo')
+    await press('New outfits')
     await waitFor(() => expect(asked()).toHaveLength(2))
     expect(asked()[1].garments).toHaveLength(200)
     expect(asked()[1].garments.some(g => g.id === 'old')).toBe(true)
@@ -166,7 +166,7 @@ describe('the reason', () => {
     await dressed()
     expect(screen.getByText(WHY)).toBeInTheDocument()
     routes.outfits = () => reply({ outfits: [{ ...NIGHT, name: 'Day walk' }], note: '', error: '' })
-    await press('Redo')
+    await press('New outfits')
     await screen.findByAltText('Day walk')
     expect(screen.queryByText(WHY)).toBeNull()
     await press('Undo')
@@ -182,16 +182,16 @@ describe('the reason', () => {
     expect(await screen.findByText(SIMPLE)).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Draw' })).toBeEnabled()
     routes.outfits = down('Two')   // simple picks do make way for others, with what they must wear by now
-    await press('Redo')
+    await press('New outfits')
     expect(await screen.findByText('Two')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(sent('/render')).toHaveLength(0)
 
     routes.outfits = () => reply({ outfits: [NIGHT], note: '', error: '' })
-    await press('Redo')
+    await press('New outfits')
     await screen.findByAltText('Night walk')
     routes.outfits = down('Three')
-    await press('Redo')
+    await press('New outfits')
     expect(await screen.findByRole('alert')).toHaveTextContent(DOWN)
     expect(screen.getByAltText('Night walk')).toBeInTheDocument()
     expect(screen.queryByText(/simple picks/)).toBeNull()
@@ -207,7 +207,7 @@ describe('the reason', () => {
     routes.brief = () => stream({ type: 'brief', brief: { ...BRIEF, needs: 'cold' } })
     routes.outfits = () => reply({ outfits: [NIGHT], note: '', error: '' })
     await user.type(screen.getByLabelText('Where to (optional)'), 'no jeans')
-    await press('Redo')
+    await press('New outfits')
     await screen.findByAltText('Night walk')
     expect(sent('/brief').map(b => JSON.parse(b).style)).toEqual(['goth', 'goth. no jeans'])
     expect(asked().at(-1)).toMatchObject({ said: 'goth. no jeans', context: 'cold' })
@@ -223,7 +223,7 @@ describe('the reason', () => {
     await user.click(await screen.findByRole('button', { name: 'y2k' }))
     await screen.findByText(SIMPLE)
     routes.brief = () => stream({ type: 'brief', brief: BRIEF })
-    await press('Redo')
+    await press('New outfits')
     await waitFor(() => expect(sent('/brief').map(b => JSON.parse(b).style)).toEqual(['goth', 'goth. y2k']))
   })
 

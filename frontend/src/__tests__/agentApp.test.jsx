@@ -58,7 +58,7 @@ describe('Clothy Buddy', () => {
     expect(await screen.findByAltText('Night walk')).toBeInTheDocument()   // drawn without another tap
 
     await user.click(screen.getByRole('button', { name: 'No neon' }))
-    await user.click(await screen.findByRole('button', { name: 'Redo' }))
+    await user.click(await screen.findByRole('button', { name: 'New outfits' }))
     expect(await screen.findByAltText('Night walk')).toBeInTheDocument()   // the generated picture
 
     const body = JSON.parse(sent)
@@ -214,7 +214,7 @@ describe('Clothy Buddy', () => {
     render(<App />)
     await lookUp(user)
     expect(await screen.findByText('Few sites cover this.')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Redo' }))
+    await user.click(screen.getByRole('button', { name: 'New outfits' }))
     await waitFor(() => expect(dressed).toBe(2))
   })
 
@@ -408,7 +408,7 @@ describe('Clothy Buddy', () => {
 
     // Redoing one event plans around the other four.
     await user.click(screen.getByRole('button', { name: 'Wed 09:00 Work' }))
-    await user.click(await screen.findByRole('button', { name: 'Redo' }))
+    await user.click(await screen.findByRole('button', { name: 'New outfit' }))
     await waitFor(() => expect(sent.keep).toHaveLength(4))
   })
 

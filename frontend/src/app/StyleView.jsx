@@ -161,7 +161,7 @@ export default function StyleView({ garments, looks, person, wear, about, opened
       const image = await toStored(blob)
       set(buy => buy.map((p, i) => i === n ? { ...p, image } : p))
     }, signal).catch(() => {})
-    setAdvising(ids => ids.filter((_, i) => i !== ids.indexOf(id)))   // a Redo may have added it again
+    setAdvising(ids => ids.filter((_, i) => i !== ids.indexOf(id)))   // New outfits may have added it again
   }
 
   const ruleTexts = (skipped) => run.brief.rules.filter((_, i) => run.skipped.includes(i) === skipped).map(r => r.text)
@@ -178,7 +178,7 @@ export default function StyleView({ garments, looks, person, wear, about, opened
   const toggleMust = ({ id }) => {
     const on = !mustIds.includes(id)
     setMust(on ? together([...mustIds, id], ready) : mustIds.filter(x => x !== id))
-    tell(on ? 'Redo puts it in every outfit' : 'No longer a must')
+    tell(on ? 'New outfits will all have it' : 'No longer a must')
   }
 
   const save = (look) => guard(async () => {
@@ -194,7 +194,7 @@ export default function StyleView({ garments, looks, person, wear, about, opened
   const usePhoto = ([file]) => guard(async () => {
     await store.put('kv', { id: 'person', image: await toStored(await shrink(file, 1024)) })
     await reload('person')
-    tell('Photo added. Redraw to wear these.')
+    tell('Photo added. Tap New picture to wear these.')
   })
 
   const ask = (e) => { e.preventDefault(); if (!busy && typed.trim().length > 1) research(typed) }
@@ -275,7 +275,7 @@ export default function StyleView({ garments, looks, person, wear, about, opened
               <form className="ask" onSubmit={e => { e.preventDefault(); if (!busy) shown.brief.error ? readAgain() : redo() }}>
                 <Grow aria-label="Where to (optional)" placeholder="Where to? Optional" value={context}
                       onChange={setContext} maxLength={240} enterKeyHint="go" />
-                <button className="primary" disabled={!!busy}>Redo</button>
+                <button className="primary" disabled={!!busy}>New outfits</button>
               </form>
             )}
           </section>
@@ -317,7 +317,7 @@ export default function StyleView({ garments, looks, person, wear, about, opened
                         onChange={patch => changeLook(shown.id, look.id, patch)}>
                   <button onClick={() => save(look)} disabled={!!busy || !!saved}>{saved ? 'Saved' : 'Save'}</button>
                   <button onClick={() => drawFor(shown.id, look)} disabled={work[look.id]?.drawing}>
-                    {pictureOf(look) ? 'Redraw' : 'Draw'}
+                    {pictureOf(look) ? 'New picture' : 'Draw'}
                   </button>
                 </Outfit>
               )

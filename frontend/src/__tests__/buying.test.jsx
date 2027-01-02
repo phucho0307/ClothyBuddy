@@ -13,8 +13,9 @@ vi.mock('../app/images.js', async (original) => ({
 }))
 
 const NIGHT = { name: 'Night walk', item_ids: ['t', 'b'], why: 'Dark.', missing: 'lace-up boots' }
-const BOOTS = { name: 'platform boots', why: 'Your outfits have no shoes yet.', goes_with: ['b', 'gone'] }
-const CHOKER = { name: 'silver choker', why: 'Adds the metal this style is known for.', goes_with: [] }
+const BOOTS = { name: 'platform boots', why: 'Your outfits have no shoes yet.', goes_with: ['b', 'gone'],
+  wear: 'now and then', limits: 'Too heavy for warm days' }
+const CHOKER = { name: 'silver choker', why: '', goes_with: [], wear: 'most weeks', limits: 'Shiny' }
 const pieces = (...pieces) => ({ type: 'pieces', pieces })
 const drawing = (piece) => ({ type: 'picture', piece, image: 'aW1n', mime: 'image/jpeg' })
 const asked = () => fetch.mock.calls.filter(([url]) => url.endsWith('/suggest')).map(([, o]) => JSON.parse(o.body))
@@ -48,6 +49,8 @@ describe('what to buy', () => {
     const all = await advice()
     expect(all.getByText(BOOTS.why)).toBeInTheDocument()
     expect(all.getByAltText('black trousers')).toBeInTheDocument()
+    expect(all.getByText('Now and then: too heavy for warm days')).toBeInTheDocument()
+    expect(all.getByText('You’d wear it most weeks')).toBeInTheDocument()   // nothing against it, then
     expect(all.getAllByText(/Goes with/)).toHaveLength(1)   // the other goes with nothing they still have
     expect(asked()).toMatchObject([{ said: 'goth', note: 'No boots yet.', wear: 'both', garments: [{ id: 'b' }, { id: 't' }],
       outfits: [{ name: 'Night walk', item_ids: ['t', 'b'], missing: 'lace-up boots' }] }])
@@ -61,6 +64,23 @@ describe('what to buy', () => {
     render(<App />)
     expect((await advice()).getAllByRole('button', { name: /^View / })).toHaveLength(2)
     expect(asked()).toHaveLength(1)
+  })
+
+  it('shows three of the clothes it goes with, and how many more', async () => {
+    const ids = ['a', 'c', 'd', 'e']
+    for (const id of ids) await store.put('garments', garment(id, 'top', `tee ${id}`))
+    routes.suggest = () => stream(pieces({ ...BOOTS, goes_with: ['b', ...ids] }))
+    await dressed()
+    const all = await advice()
+    expect(all.getAllByAltText(/^black/)).toHaveLength(3)
+    expect(all.getByText('+2')).toBeInTheDocument()
+  })
+
+  it('still shows advice kept from before', async () => {
+    routes.suggest = () => stream(pieces({ name: 'platform boots', why: 'Dressier.', goes_with: ['b'] }))
+    await dressed()
+    expect((await advice()).getByText('Dressier.')).toBeInTheDocument()
+    expect(screen.queryByText(/wear it|undefined/)).toBeNull()
   })
 
   it('is only words where nothing could be drawn', async () => {
@@ -87,7 +107,7 @@ describe('what to buy', () => {
     routes.suggest = answer
     await dressed()
     await waitFor(() => expect(asked()).toHaveLength(1))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Redo' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'New outfits' })).toBeEnabled())
     expect(screen.queryByRole('region', { name: 'Worth buying' })).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByText('Would help: lace-up boots')).toBeInTheDocument()   // so the short tip stays
@@ -102,7 +122,7 @@ describe('what to buy', () => {
     const [sayNext, next] = slowly()
     routes.suggest = () => next
     routes.outfits = () => reply({ outfits: [{ ...NIGHT, name: 'Day walk' }], note: '', error: '' })
-    await user.click(screen.getByRole('button', { name: 'Redo' }))
+    await user.click(screen.getByRole('button', { name: 'New outfits' }))
     await screen.findByAltText('Day walk')
     expect(screen.queryByText('platform boots')).toBeNull()   // it was about the others
     sayNext(pieces(CHOKER))

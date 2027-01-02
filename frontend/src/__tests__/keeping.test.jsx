@@ -44,7 +44,7 @@ describe('a result', () => {
   it('survives a failed Redo and a reload', async () => {
     await dressed()
     routes.outfits = () => reply({ detail: 'The AI service is busy.' }, 503)
-    await press(user, 'Redo')
+    await press(user, 'New outfits')
     expect(await screen.findByRole('alert')).toHaveTextContent('busy')
     expect(screen.getByAltText('Night walk')).toBeInTheDocument()
 

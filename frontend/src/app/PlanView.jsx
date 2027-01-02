@@ -171,7 +171,7 @@ export default function PlanView({ plan: stored, garments, looks: saved, person,
     commit(p => ({ ...p, looks: { ...p.looks, [event.id]: look } }))
   }
 
-  // An edited event keeps its outfit; Redo is one tap away if the change calls for another.
+  // An edited event keeps its outfit; a new one is one tap away if the change calls for another.
   const saveEvents = (changed, replacing) => {
     commit(p => ({ ...p, events: [...p.events.filter(e => e.id !== replacing), ...changed] }))
     if (changed.length === 1) setDay(changed[0].day)   // on a phone, show where it went
@@ -358,8 +358,8 @@ function EventSheet({ event, isNew, room, look, garments, saved, busy, error: fa
           {reasonFor(look) && <p className="because">{look.note}</p>}
           {look ? (
             <Outfit look={look} garments={garments} onChange={onChange}>
-              <button onClick={redo} disabled={!!busy}>Redo</button>
-              <button onClick={onDraw} disabled={look.drawing}>{pictureOf(look) ? 'Redraw' : 'Draw'}</button>
+              <button onClick={redo} disabled={!!busy}>New outfit</button>
+              <button onClick={onDraw} disabled={look.drawing}>{pictureOf(look) ? 'New picture' : 'Draw'}</button>
               <button onClick={onKeep} disabled={kept}>{kept ? 'In Looks' : 'Save look'}</button>
             </Outfit>
           ) : (
