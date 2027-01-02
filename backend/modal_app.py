@@ -160,6 +160,62 @@ def to_size(page, joints, sure, body):
     return page.transform((page.width, round(at)), Image.Transform.MESH, mesh, Image.Resampling.BICUBIC, fillcolor=GREY)
 
 
+# What is asked about a finished picture. Given the whole list, the model that looks said all was well with the shirt on top
+# of the sweater; asked one closed question at a time, it was right about every mistake we had.
+LETTER = " Answer with the letter only."
+SHADE = "Light and shade may change its colour a little, and part of it may be hidden. A: yes. B: no, it is missing, or a piece of "
+WORN = ("Look at the clothes in this picture. Is this person wearing a piece like this: {}? " + SHADE + "clearly another kind or "
+        "colour is there instead. C: it can't be seen, because their other clothes cover the place where it would be." + LETTER)
+BESIDE = ("Image 1 shows one piece: {}. Is the person in image 2 wearing it? " + SHADE + "clearly another kind or colour is there "
+          "instead." + LETTER)
+SMALL = ("Is this person wearing or carrying a piece like this: {}? It may be small, and its colour may differ. A: yes. B: no. "
+         "C: it can't be seen, because their other clothes cover the place where it would be." + LETTER)
+UNDER = ("Look at the clothes in this picture. Under their other clothes, is this person wearing a piece like this: {}? Only a "
+         "little of it may show, such as its collar or hem. A: yes. B: no, what shows there is of another kind or colour. C: "
+         "nothing shows there." + LETTER)
+OUTSIDE = ("On the upper body this person wears two pieces: A: {}. B: {}. Which one is on the outside, covering the other?" + LETTER)
+SLEEVES = ("Look at the sleeves of the {} in this picture, and not at those of any other piece. A: they are long, or pushed up. "
+           "B: they are short. C: it has none, like a vest. D: that can't be seen, because another piece covers them." + LETTER)
+
+
+LAYERS = ("How many tops and jackets does this person wear on the upper body, one under the other? Count each piece of which "
+          "something shows. A: one. B: two. C: three. D: four." + LETTER)
+UPPER = "top", "outerwear", "onepiece"
+
+
+def amiss(worn, ask):
+    """What a picture shows wrong, as [number of the piece, what]: "missing", "over" the one it goes under, without its
+    "sleeves", or with something "extra" under it.
+    `worn` has each piece's name, its kind, and the number of the piece over it or 0. `ask(question)` gives the letter
+    answered about the picture, `ask(question, n)` about the photo of piece n, and with `beside` about both."""
+    def nowhere(n):   # a second look, or white shoes on a white floor are drawn again for nothing
+        return ask(BESIDE.format(worn[n - 1]["name"]), n, beside=True) == "B"
+
+    wrong, layers = {}, [n for n, piece in enumerate(worn, 1) if piece["kind"] in UPPER]
+    for n, piece in enumerate(worn, 1):
+        name, upper = piece["name"], piece["kind"] in UPPER
+        if piece["under"]:
+            continue
+        if ask((SMALL if piece["kind"] == "accessory" else WORN).format(name)) == "B":
+            # Perhaps nobody said that it goes under another, or it went there by mistake, which is asked below.
+            if not (upper and len(layers) > 1 and ask(UNDER.format(name)) == "A") and nowhere(n):
+                wrong[n] = "missing"
+        elif upper:
+            question = SLEEVES.format(name)
+            if ask(question) == "C" and ask(question, n) in "AB":
+                wrong[n] = "sleeves"
+    for n, piece in enumerate(worn, 1):
+        if piece["under"] and wrong.get(piece["under"]) != "missing":
+            if ask(OUTSIDE.format(piece["name"], worn[piece["under"] - 1]["name"])) == "A":
+                wrong[n] = "over"
+            elif ask(UNDER.format(piece["name"])) == "B" and nowhere(n):
+                wrong[n] = "missing"
+    if layers and "ABCD".index(ask(LAYERS)) >= len(layers):
+        over = {piece["under"] for piece in worn}
+        wrong.setdefault(next((n for n in layers if n not in over), layers[0]), "extra")
+    return [[n, what] for n, what in sorted(wrong.items())]
+
+
 @app.function(image=image, volumes={"/weights": weights}, timeout=3600, cpu=2)
 def copy_models():
     from huggingface_hub import snapshot_download
@@ -235,18 +291,41 @@ class Studio:
             page = to_size(page, *found, body)
         return page
 
-    def draw(self, photos: list[bytes], prompt: str, person: bool, body: dict) -> bytes | None:
-        """A JPEG, or None when it shows nudity: this model has no filter of its own."""
+    def read(self, pictures, question):
+        """The letter answered by the model that reads the prompts here, which can also see."""
+        import torch
+        reader, small = self.painter.processor, [picture.copy() for picture in pictures]
+        for picture in small:
+            picture.thumbnail((768, 1037))
+        said = [{"role": "user", "content": [*({"type": "image", "image": picture} for picture in small),
+                                             {"type": "text", "text": question}]}]
+        with torch.no_grad():
+            last = self.painter.text_encoder(**reader.apply_chat_template(
+                said, add_generation_prompt=True, tokenize=True, return_dict=True, return_tensors="pt").to("cuda"),
+                logits_to_keep=1).logits[0, -1]
+        return max("ABCD", key=lambda letter: last[reader.tokenizer.convert_tokens_to_ids(letter)].item())
+
+    def draw(self, photos: list[bytes], prompt: str, person: bool, body: dict, worn: list[dict]) -> tuple[bytes | None, list]:
+        """A JPEG, or None when it shows nudity: this model has no filter of its own. And what is wrong with it."""
         from PIL import Image
         photos = [Image.open(io.BytesIO(p)).convert("RGB") for p in photos]
         if person:
             photos[0] = self.alone(photos[0], body)
         picture = self.painter(prompt=prompt, image=photos, output_resolution=PHOTO, **SIZE).images[0].convert("RGB")
         if self.checker(picture)[0]["label"] != "normal":   # the likelier of its two labels comes first
-            return None
+            return None, []
+
+        def ask(question, n=0, beside=False):
+            return self.read([*([photos[n - 1 + person]] if n else []), *([picture] if beside or not n else [])], question)
+
+        try:
+            wrong = amiss(worn, ask)
+        except Exception as exc:   # an extra: without it the picture is shown as it is
+            print("not checked:", type(exc).__name__, exc)
+            wrong = []
         out = io.BytesIO()
         picture.save(out, "JPEG", quality=92)
-        return out.getvalue()
+        return out.getvalue(), wrong
 
     def web(self):
         from fastapi import FastAPI, File, Form, Response
@@ -257,12 +336,13 @@ class Studio:
             return "ready"
 
         @web.post("/")
-        def picture(prompt: str = Form(), images: list[bytes] = File(), person: bool = Form(False), body: str = Form("")):
+        def picture(prompt: str = Form(), images: list[bytes] = File(), person: bool = Form(False), body: str = Form(""),
+                    worn: str = Form("[]")):
             with one_at_a_time:
-                drawn = self.draw(images, prompt, person, json.loads(body or "{}"))
+                drawn, wrong = self.draw(images, prompt, person, json.loads(body or "{}"), json.loads(worn))
                 now = time.time()
                 usd, self.unpaid_from = (now - self.unpaid_from) * self.usd, now
             # What the GPU cost since the last picture, for the app's own spend cap.
-            return Response(drawn, 200 if drawn else 204, {"X-Usd": f"{usd:.4f}"}, "image/jpeg")
+            return Response(drawn, 200 if drawn else 204, {"X-Usd": f"{usd:.4f}", "X-Wrong": json.dumps(wrong)}, "image/jpeg")
 
         return web

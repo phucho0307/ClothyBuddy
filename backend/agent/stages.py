@@ -613,10 +613,14 @@ SPOILS = re.compile(r"\b(hold|carry|sip|drink|smok|sit|kneel|crouch)|\barms? (cr
                     r"\b(cross|fold)\w* (their )?arms", re.I)
 
 
-def _shows(box: Box) -> str:
+def _shows(box: Box, alone: bool = False) -> str:
     """How a piece is worn, without the sleeves that another one covers. Told about both pairs, the drawing once made a
-    vest of the sweater to show the shirt's."""
+    vest of the sweater to show the shirt's. `alone`: there is nothing it could go over, and yet the small model puts a
+    white T-shirt under most shirts, which then got drawn."""
     parts = re.split(r",\s*|\s+(?=(?:with|and)\b)", box.worn.strip(" ."))
+    if alone:
+        parts = ["worn closed", *(p for p in parts if not re.search(r"\b(over|under|open|unbutton|unzip|undone|layer)", p, re.I))]
+        return ", ".join(p for p in parts if p)[:110]
     hidden = re.compile(r"\b(sleeve|cuff)", re.I) if box.covered_by else None
     return (", ".join(p for p in parts if not hidden.search(p)) if hidden else box.worn.strip(" ."))[:110]
 
@@ -647,11 +651,12 @@ async def touch_up(person: Photo) -> Photo:
     return person
 
 
-async def _look_at(run: Run, garments: list[Photo], labels: list[str],
-                   style: str) -> tuple[list[Photo], list[str], str, str, str, str]:
-    """Each photo cut down to its garment, its label with how it is worn, a place for the picture, a pose, what kind of
-    photo it is, and the look on their face: as research found them for this style, or else as the same call imagines
-    them. Out of a whole photo, the drawing also takes the face and the room of whoever wore it there."""
+async def _look_at(run: Run, garments: list[Photo], labels: list[str], style: str,
+                   upper: list[int]) -> tuple[list[Photo], list[str], list[int], str, str, str, str]:
+    """Each photo cut down to its garment, its label with how it is worn, the number of the garment over it or 0 (none at
+    all when nobody looked), a place for the picture, a pose, what kind of photo it is, and the look on their face: as
+    research found them for this style, or else as the same call imagines them. Out of a whole photo, the drawing also
+    takes the face and the room of whoever wore it there."""
     shown, scene, turn, known = [], "a quiet city street, low sun from the left", next(turns), store.get_shoot(style)
     if known:
         shot = known.shots[turn % len(known.shots)]
@@ -663,25 +668,39 @@ async def _look_at(run: Run, garments: list[Photo], labels: list[str],
         found = await run.ask("find", [*shown, f"STYLE: {style}"], Boxes, FIND_SYSTEM, 10, models=settings.agent_tag_models[:2])
     except AgentError:
         run.skipped("find")   # whole photos still make a picture
-        return garments, labels, *(known or (scene, POSES[turn % len(POSES)], "", ""))
+        return garments, labels, [], *(known or (scene, POSES[turn % len(POSES)], "", ""))
     boxes = {b.photo: b.box_2d for b in found.boxes}
-    how = {b.photo: _shows(b) for b in found.boxes}
+    how = {b.photo: _shows(b, alone=[b.photo] == upper) for b in found.boxes}
+    over = {b.photo: b.covered_by for b in found.boxes if b.covered_by != b.photo}
     poses = [pose for p in found.poses if (pose := p.strip(" .")[:150]) and not SPOILS.search(pose)] or POSES
     return ([photos.cut_out(g, boxes.get(n, [])) for n, g in enumerate(garments, 1)],
             [f"{label}, {how[n]}" if how.get(n) else label for n, label in enumerate(labels, 1)],
+            [over.get(n, 0) for n, _ in enumerate(labels, 1)],
             *(known or (found.scene.strip(" .")[:200] or scene, poses[turn % len(poses)], found.camera.strip(" .")[:120], "")))
 
 
+DRAWINGS = 3   # of one outfit at most, when it keeps coming out wrong
+# What the next drawing is told of what was wrong with the last, as the drawing server saw it (modal_app.py).
+PUT_RIGHT = {"missing": "The {0} must be seen, as in its image. ", "over": "The {1} goes over the {0}, which stays under it. ",
+             "sleeves": "The {0} keeps its own sleeves. ", "extra": "There is nothing under the {0}, which is closed. "}
+
+
 async def render(person: Photo | None, garments: list[Photo], style: str, names: str, build: str = "",
-                 body: Body | None = None) -> Photo:
+                 body: Body | None = None, kinds: str = "") -> Photo:
     """`build` is their age and size in words, for someone like them when there is no photo of them. `body` is what they
-    measured, for when there is."""
+    measured, for when there is. `kinds` says of each garment whether it is a top, shoes and so on."""
     labels = [n.strip() for n in names.split(";") if n.strip()]
     labels += ["a garment"] * (len(garments) - len(labels))
     labels = labels[:len(garments)]
+    short = [label.split(",")[0] for label in labels]
     style = "everyday" if style in (SURPRISE, SIMPLE) else style
-    run = Run("render", 6)   # finding the garments, the picture, and a second one if it is flagged
-    garments, labels, scene, pose, camera, mood = await _look_at(run, garments, labels, style)
+    run = Run("render", 8)   # finding the garments, the pictures, and another if one is flagged
+    kind = dict(enumerate(kinds.split(";")[:len(short)], 1))
+    upper = [n for n in kind if kind[n] in ("top", "outerwear", "onepiece")]
+    garments, labels, under, scene, pose, camera, mood = await _look_at(run, garments, labels, style, upper)
+    # Only these go under one another: boots were once said to go under trousers.
+    pieces = [{"name": name, "kind": kind.get(n, ""), "under": over if {n, over} <= set(upper) else 0}
+              for n, (name, over) in enumerate(zip(short, under), 1)]
     images, first = [*([person] if person else []), *garments], 2 if person else 1
     worn = [f"{label} (image {n})" for n, label in enumerate(labels, first)]
     slots = REF_SLOTS if on_cloudflare() else len(images)
@@ -705,10 +724,23 @@ async def render(person: Photo | None, garments: list[Photo], style: str, names:
                 "Natural skin texture, no retouching.")
         who += (f"Image 1 is only for the person: its room, light{', smile' if mood else ''} and clothes are not used. "
                 if person else "")
-    prompt = (
-        f"{look} {who}They wear exactly: {'; '.join(worn)}. Nothing else. Each garment "
-        "matches its image in colour, pattern, logos, length, fit and fabric, and stays a piece of its own: none is blended "
-        "with another. Those images are only for "
-        "the clothes: any face, body or place in them is ignored."
-    )
-    return await run.draw("render", images, prompt, person=bool(person), body=body if person else None)
+    best, least, put_right = None, 0, ""
+    for _ in range(DRAWINGS):
+        prompt = (
+            f"{look} {who}They wear exactly: {'; '.join(worn)}. Nothing else. {put_right}Each garment "
+            "matches its image in colour, pattern, logos, length, fit and fabric, and stays a piece of its own: none is blended "
+            "with another. Those images are only for "
+            "the clothes: any face, body or place in them is ignored."
+        )
+        try:
+            picture = await run.draw("render", images, prompt, person=bool(person), body=body if person else None, worn=pieces)
+        except AgentError:
+            if best:   # not quite right is better than none
+                break
+            raise
+        if not best or len(run.wrong) < least:
+            best, least = picture, len(run.wrong)
+        if not run.wrong:
+            break
+        put_right = "".join(PUT_RIGHT[what].format(short[n - 1], short[pieces[n - 1]["under"] - 1]) for n, what in run.wrong)
+    return best

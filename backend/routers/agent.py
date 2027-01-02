@@ -154,6 +154,7 @@ async def portrait(request: Request, person: UploadFile = File(...)):
 @limiter.limit("60/hour;150/day")
 async def render(request: Request, garments: list[UploadFile] = File(...), person: UploadFile | None = File(None),
                  style: str = Form("", max_length=300), names: str = Form("", max_length=1200),
+                 kinds: str = Form("", max_length=200),
                  build: str = Form("", max_length=120), body: str = Form("", max_length=120)):
     if len(garments) > stages.MAX_PIECES:
         raise HTTPException(400, f"Pick at most {stages.MAX_PIECES} garments.")
@@ -164,7 +165,7 @@ async def render(request: Request, garments: list[UploadFile] = File(...), perso
     person_img = await _read(person, "Your photo") if person else None
     items = [await _read(g, "Garment photo") for g in garments]
     try:
-        data, mime = await stages.render(person_img, items, style, names, build, measured)
+        data, mime = await stages.render(person_img, items, style, names, build, measured, kinds)
     except AgentError as exc:
         raise HTTPException(exc.status, exc.message)
     return {"image": base64.b64encode(data).decode(), "mime": mime}

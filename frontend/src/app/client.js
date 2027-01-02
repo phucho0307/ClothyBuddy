@@ -150,6 +150,7 @@ export async function drawLook(photo, garments, itemIds, style, build, body) {
   } else if (build) form.append('build', build)   // without a photo a model wears it, of their age and size
   form.append('style', style)
   form.append('names', pieces.map(label).join('; ').slice(0, 1200))
+  form.append('kinds', pieces.map(g => g.category).join(';'))   // so that the finished picture is checked piece by piece
   pieces.forEach(g => form.append('garments', toBlob(g.image), 'garment.jpg'))
   return picture(await (await send('/render', { method: 'POST', body: form })).json().catch(dropped))
 }

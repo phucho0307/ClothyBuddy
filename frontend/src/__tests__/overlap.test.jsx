@@ -222,6 +222,7 @@ describe('the wardrobe', () => {
     routes.render = ({ body }) => { sent = body; return reply({ image: 'aW1n', mime: 'image/png' }) }
     await drawLook(null, [{ ...garment('t', 'top', 'tee'), detail: 'crew neck; logo' }, garment('b', 'bottom', 'jeans')], ['b', 't'], 'goth')
     expect(sent.get('names').split(';')).toEqual(['black wool tee, crew neck, logo', ' black wool jeans'])
+    expect(sent.get('kinds')).toBe('top;bottom')
     expect(sent.getAll('garments')).toHaveLength(2)
     expect(sent.has('person')).toBe(false)
   })

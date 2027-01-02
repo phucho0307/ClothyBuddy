@@ -161,3 +161,69 @@ def test_their_own_clothes_are_not_taken_for_the_plain_ones(server):
     page, joints = prepared(waist=216)
     ImageDraw.Draw(page).rectangle((150, 260, 450, 600), fill="navy")
     assert server.to_size(page, joints, SURE, {"height": 172, "waist": 70}) is page
+
+
+WORN = [{"name": "white shirt", "kind": "top", "under": 2}, {"name": "navy sweater", "kind": "top", "under": 0},
+        {"name": "chinos", "kind": "bottom", "under": 0}, {"name": "gold watch", "kind": "accessory", "under": 0}]
+
+
+def look(server, worn=WORN, missing=(), outside="B", sleeves=("A", "A"), barely=(), layers="B", doubted=()):
+    """What is found wrong with a picture where these are missing, and the question about each layer and sleeve is
+    answered like this: in the picture, and in the piece's own photo. Of `barely` only a little shows; `doubted` are
+    known only beside their own photo."""
+    asked = []
+
+    def answer(question, piece=None, beside=False):
+        asked.append(question)
+        if "outside" in question:
+            return outside
+        if "How many" in question:
+            return layers
+        if "sleeves of" in question:
+            return sleeves[piece is not None]
+        assert beside is ("Image 1" in question)
+        unseen = missing if "Under their" in question or beside else (*missing, *barely, *doubted)
+        return "B" if any(name in question for name in unseen) else "A"
+
+    return server.amiss(worn, answer), asked
+
+
+def test_a_good_picture_has_nothing_wrong(server):
+    wrong, asked = look(server)
+    assert wrong == [] and len(asked) == 7   # the four pieces, which of the two is outside, how many, the sweater's sleeves
+
+
+@pytest.mark.parametrize("seen, wrong", [
+    ({"missing": ["gold watch"]}, [[4, "missing"]]),
+    ({"outside": "A"}, [[1, "over"]]),                 # the shirt came out on top
+    ({"sleeves": ("C", "A")}, [[2, "sleeves"]]),       # the sweater became a vest
+    ({"sleeves": ("C", "C")}, []),                     # and a vest is one in its own photo too
+    ({"sleeves": ("D", "A")}, []),                       # a jacket covers them
+    ({"sleeves": ("C", "D")}, []),                       # a dress with straps
+    ({"missing": ["navy sweater"], "outside": "A", "sleeves": ("C", "A")}, [[2, "missing"]]),   # said once
+])
+def test_what_is_wrong_with_a_picture_is_found(server, seen, wrong):
+    assert look(server, **seen)[0] == wrong
+
+
+def test_a_collar_is_enough_of_a_shirt_when_nobody_said_it_goes_under(server):
+    """Looked for whole, it was "missing" from two good pictures; told so, the third drew it on top of the sweater."""
+    unsaid = [{**piece, "under": 0} for piece in WORN]
+    assert look(server, unsaid, barely=["white shirt"], sleeves=("C", "A"))[0] == [[2, "sleeves"]]   # the sweater's alone
+    assert look(server, unsaid, missing=["white shirt"])[0] == [[1, "missing"]]
+
+
+def test_a_piece_is_missing_only_after_a_second_look(server):
+    """White sneakers on a white floor were "missing" three times, and drawn again for nothing."""
+    assert look(server, doubted=["chinos", "gold watch"])[0] == []
+
+
+def test_clothes_nobody_chose_are_found(server):
+    """A white T-shirt came out under a shirt that was worn alone."""
+    assert look(server, WORN[1:])[0] == [[1, "extra"]] and look(server, WORN[1:], layers="A")[0] == []
+    assert look(server, layers="C")[0] == [[1, "extra"]] and look(server, layers="A")[0] == []   # one may be hidden
+    assert look(server, WORN[2:])[0] == []   # no clothes to count
+
+
+def test_a_sweater_that_went_under_is_not_missing(server):
+    assert look(server, barely=["navy sweater"], outside="A")[0] == [[1, "over"]]

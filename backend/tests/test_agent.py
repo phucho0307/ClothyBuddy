@@ -1797,7 +1797,7 @@ def fake_draw(monkeypatch):
     """Returns what the picture was drawn from."""
     seen = {}
 
-    async def draw(self, stage, images, prompt, person=False, body=None):
+    async def draw(self, stage, images, prompt, person=False, body=None, worn=()):
         seen.update(images=images, prompt=prompt, person=person, body=body)
         return b"img", "image/png"
 
@@ -2134,6 +2134,52 @@ def test_the_gpu_is_told_which_photo_is_the_person(monkeypatch):
     assert [s["person"] for s in sent if s != "knock"] == [True, True, False]
 
 
+def seen_as(*wrong, content=b"img"):
+    """A picture, and what the GPU's own look at it found wrong."""
+    return httpx.Response(200, content=content, headers={"x-usd": "0.01", "x-wrong": json.dumps(wrong)})
+
+
+def draw_layers(monkeypatch, *replies):
+    """A shirt under a sweater, with chinos and a watch, drawn with these replies from the GPU. Returns the picture and the jobs."""
+    async def ask(self, *args, **kwargs):
+        return Boxes(boxes=[{"photo": n, "box_2d": [], "covered_by": over} for n, over in ((1, 2), (2, 9), (3, 3), (4, 3))])
+
+    sent = fake_modal(monkeypatch, *(r for reply in replies for r in (AWAKE, reply)))
+    monkeypatch.setattr(Run, "ask", ask)
+    photo = (make_image_bytes(), "image/jpeg")
+    picture, _ = asyncio.run(stages.render(photo, [photo] * 4, "preppy", "white shirt, collar; navy sweater, ribbed; chinos; watch",
+                                           kinds="top;top;bottom;accessory"))
+    return picture, [job for job in sent if job != "knock"]
+
+
+def test_a_picture_that_came_out_wrong_is_drawn_again(monkeypatch):
+    """One outfit in four came back with the shirt on top of the sweater, and was shown like that."""
+    picture, (first, again) = draw_layers(monkeypatch, seen_as([1, "over"], [4, "missing"]), seen_as(content=b"right"))
+    assert picture == b"right" and store.spent_today() == pytest.approx(0.02)
+    assert json.loads(first["worn"]) == [   # only clothes on the upper body go under others, and only under one that is there
+        {"name": "white shirt", "kind": "top", "under": 2}, {"name": "navy sweater", "kind": "top", "under": 0},
+        {"name": "chinos", "kind": "bottom", "under": 0}, {"name": "watch", "kind": "accessory", "under": 0}]
+    for words in ("navy sweater goes over the white shirt", "watch must be seen"):
+        assert words in again["prompt"] and words not in first["prompt"]
+
+
+def test_the_best_of_three_pictures_is_shown(monkeypatch):
+    picture, jobs = draw_layers(monkeypatch, seen_as([1, "over"], [3, "missing"]), seen_as([2, "sleeves"], content=b"best"),
+                                seen_as([1, "over"], content=b"last"))
+    assert picture == b"best" and len(jobs) == 3
+    assert "navy sweater keeps its own sleeves" in jobs[2]["prompt"] and "goes over" not in jobs[2]["prompt"]   # only what is wrong now
+
+
+@pytest.mark.parametrize("trouble", [httpx.Response(500), httpx.ReadTimeout("")])
+def test_a_wrong_picture_is_better_than_none(monkeypatch, trouble):
+    assert draw_layers(monkeypatch, seen_as([1, "over"], content=b"wrong"), trouble)[0] == b"wrong"
+
+
+def test_a_picture_nobody_looked_at_is_shown(monkeypatch):
+    picture, jobs = draw_layers(monkeypatch, DRAWN)
+    assert picture == b"img" and len(jobs) == 1
+
+
 def test_the_drawing_is_told_where_a_bag_goes(monkeypatch):
     """Only named, it was left out of the picture now and then."""
     photo, whole = (make_image_bytes(), "image/jpeg"), [0, 0, 1000, 1000]
@@ -2163,6 +2209,24 @@ def test_hidden_sleeves_are_not_drawn(monkeypatch, said, drawn):
     seen = fake_draw(monkeypatch)
     asyncio.run(stages.render(None, [photo] * 2, "old money", "white shirt; navy sweater"))
     assert f"white shirt{drawn and ', ' + drawn} (image 1); navy sweater, Over the shirt, sleeves pushed up (image 2)" in seen["prompt"]
+
+
+@pytest.mark.parametrize("said, drawn", [
+    ("Over a white tee, unbuttoned and hanging loose, sleeves down.", "worn closed, and hanging loose, sleeves down"),
+    ("Worn open over a white tee", "worn closed"), ("Buttoned to the top, sleeves pushed up", "worn closed, Buttoned to the top, sleeves pushed up")])
+def test_nothing_is_added_under_an_only_shirt(monkeypatch, said, drawn):
+    """Six times in ten it was told to go over a white T-shirt, which was then drawn though nobody chose it."""
+    photo = make_image_bytes(), "image/jpeg"
+
+    async def ask(self, *_, **__):
+        return Boxes(boxes=[{"photo": 1, "box_2d": [], "worn": said}, {"photo": 2, "box_2d": [], "worn": "Above the knee"}])
+
+    monkeypatch.setattr(Run, "ask", ask)
+    seen = fake_draw(monkeypatch)
+    asyncio.run(stages.render(None, [photo] * 2, "y2k", "yellow shirt; shorts", kinds="top;bottom"))
+    assert f"yellow shirt, {drawn} (image 1); shorts, Above the knee (image 2)" in seen["prompt"]
+    asyncio.run(stages.render(None, [photo] * 2, "y2k", "yellow shirt; tank", kinds="top;top"))
+    assert f"yellow shirt, {said.strip('.')} (image 1)" in seen["prompt"]   # it may well go over that one
 
 
 @pytest.mark.parametrize("named", [["They roll their shoulders by the rack.", "They walk in, towel in hand", "They rest one foot on a bench. "], [" "], []])

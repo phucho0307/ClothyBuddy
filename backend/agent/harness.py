@@ -13,6 +13,7 @@ import logging
 import re
 import time
 from collections import deque
+from collections.abc import Sequence
 from functools import partial
 from typing import TypeVar
 
@@ -188,6 +189,7 @@ class Run:
         self.until = time.monotonic() + seconds   # no new call starts after this
         self.name, self.max_calls, self.max_tokens = name, max_calls, max_tokens
         self.calls, self.tokens, self.usd = 0, 0, 0.0
+        self.wrong: list = []   # with the last picture, as our own GPU saw it: [number of the piece, what]
 
     def _admit(self) -> None:
         if self.calls >= self.max_calls or self.tokens >= self.max_tokens:
@@ -309,9 +311,11 @@ class Run:
                 failures += 1
         raise AgentError("The AI service is busy. Try again in a minute.", 503)
 
-    async def draw(self, stage: str, images: list[Photo], prompt: str, person: bool = False, body: Body | None = None) -> Photo:
-        """`person`: the first photo is of whoever wears the clothes, not of a garment. `body` is what they measured."""
-        artist = (partial(self._draw_modal, person=person, body=body) if on_modal() else
+    async def draw(self, stage: str, images: list[Photo], prompt: str, person: bool = False, body: Body | None = None,
+                   worn: Sequence[dict] = ()) -> Photo:
+        """`person`: the first photo is of whoever wears the clothes, not of a garment. `body` is what they measured.
+        `worn`: the pieces to look for in the picture, for `wrong`."""
+        artist = (partial(self._draw_modal, person=person, body=body, worn=worn) if on_modal() else
                   self._draw_cloudflare if on_cloudflare() else self._draw_gemini)
         for words in (prompt, f"{prompt} {CALMER}"):
             if picture := await artist(stage, images, words):
@@ -346,7 +350,8 @@ class Run:
                     return part.inline_data.data, part.inline_data.mime_type or "image/png"
         raise AgentError("No image came back for that photo. Try a clear full-body one.", 422)
 
-    async def _draw_modal(self, stage: str, images: list[Photo], prompt: str, person: bool, body: Body | None) -> Photo | None:
+    async def _draw_modal(self, stage: str, images: list[Photo], prompt: str, person: bool, body: Body | None,
+                          worn: Sequence[dict]) -> Photo | None:
         """None when its own check finds nudity."""
         self._admit()
         model, started, breaks = "qwen-image-2.1-turbo", time.monotonic(), 0
@@ -357,7 +362,8 @@ class Run:
                     res = await http.get(settings.modal_url)   # asleep, it answers 503; asking wakes it
                     if res.status_code == 200:
                         res = await http.post(settings.modal_url, data={
-                            "prompt": prompt, "person": person, "body": body.model_dump_json(exclude_none=True) if body else ""},
+                            "prompt": prompt, "person": person, "body": body.model_dump_json(exclude_none=True) if body else "",
+                            "worn": json.dumps(list(worn))},
                                               files=files)
                     if res.status_code != 503 or time.monotonic() - started >= WAKE_S:
                         break
@@ -373,6 +379,9 @@ class Run:
                 raise AgentError("Modal didn’t let us in. Check MODAL_URL, MODAL_KEY and MODAL_SECRET in backend/.env.", 503)
             raise AgentError("The image service is busy. Try again in a minute.", 503)
         self._record(stage, model, float(res.headers.get("x-usd", 0)), started)
+        self.wrong = json.loads(res.headers.get("x-wrong", "[]"))
+        if self.wrong:
+            log.info("%s/%s came out wrong: %s", self.name, stage, ", ".join(what for _, what in self.wrong))
         return (res.content, "image/jpeg") if res.status_code == 200 else None
 
     async def _draw_cloudflare(self, stage: str, images: list[Photo], prompt: str, model: str = "") -> Photo | None:
